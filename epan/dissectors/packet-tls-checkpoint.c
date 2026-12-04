@@ -599,21 +599,26 @@ tls_checkpoint_bootstrap_tls12(SslDecryptSession *ssl,
     return true;
 }
 
-static void
-tls_checkpoint_apply_app_layer(SslDecryptSession *ssl,
-                               conversation_t *conv,
-                               tls_checkpoint_session_t *session)
+void
+tls_apply_app_layer_handoff(SslDecryptSession *ssl,
+                            conversation_t *conv,
+                            uint16_t server_port,
+                            const char *encapsulation,
+                            const char *app_protocol,
+                            const char *websocket_extensions)
 {
     dissector_handle_t handle;
 
-    if (!session->encapsulation && !session->app_protocol &&
-        !session->websocket_extensions) {
+    if (!ssl) {
+        return;
+    }
+    if (!encapsulation && !app_protocol && !websocket_extensions) {
         /* TLS decrypt only. */
         return;
     }
 
-    if (session->encapsulation &&
-        g_ascii_strcasecmp(session->encapsulation, "websocket") == 0) {
+    if (encapsulation &&
+        g_ascii_strcasecmp(encapsulation, "websocket") == 0) {
         handle = websocket_get_handle();
         if (!handle) {
             handle = find_dissector("websocket");
@@ -622,20 +627,31 @@ tls_checkpoint_apply_app_layer(SslDecryptSession *ssl,
             ssl->session.app_handle = handle;
         }
         if (conv) {
-            websocket_conversation_bootstrap(conv, session->server_port,
-                                             session->app_protocol,
-                                             session->websocket_extensions);
+            websocket_conversation_bootstrap(conv, server_port,
+                                             app_protocol,
+                                             websocket_extensions);
         }
         return;
     }
 
-    if (session->app_protocol &&
-        g_ascii_strcasecmp(session->app_protocol, "sip") == 0) {
+    if (app_protocol &&
+        g_ascii_strcasecmp(app_protocol, "sip") == 0) {
         handle = find_dissector("sip.tcp");
         if (handle) {
             ssl->session.app_handle = handle;
         }
     }
+}
+
+static void
+tls_checkpoint_apply_app_layer(SslDecryptSession *ssl,
+                               conversation_t *conv,
+                               tls_checkpoint_session_t *session)
+{
+    tls_apply_app_layer_handoff(ssl, conv, session->server_port,
+                                session->encapsulation,
+                                session->app_protocol,
+                                session->websocket_extensions);
 }
 
 bool

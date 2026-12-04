@@ -33,7 +33,7 @@ the capture.
 secrets, and the *next* record sequence per direction.
 
 For a dedicated side-by-side comparison (including sparse export with
-TLSK + per-packet TLSP EPB state), see
+TLSK + per-packet TLSP EPB state and optional TLSA app-layer handoff), see
 link:tls-dsb-secrets.adoc[TLS Decryption Secrets Blocks (TLSK vs TLSC)].
 
 === JSON document (`pcap-sip-tls-checkpoint/v1`)

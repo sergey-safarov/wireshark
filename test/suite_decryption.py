@@ -654,14 +654,19 @@ class TestDecryptTLS:
                 '--export-tls-packet-state',
             ), env=test_env)
 
-        # Decrypted payload is WebSocket; app_protocol=sip is not in TLSK+TLSP.
+        # TLSK+TLSP decrypt; TLSA restores WebSocket+SIP handoff from TLSC.
         stdout_on = subprocess.check_output((cmd_tshark,
                 '-r', str(out_on),
-                '-Y', 'websocket',
+                '-Y', 'websocket and sip',
                 '-Tfields',
                 '-e', 'frame.number',
+                '-e', 'sip.Method',
+                '-e', 'sip.Status-Line',
             ), encoding='utf-8', env=test_env)
         assert grep_output(stdout_on, r'^[0-9]+')
+        # Late SIP frame may be a request method or a status line.
+        assert grep_output(stdout_on,
+                r'\t(ACK|BYE|CANCEL|INVITE|OPTIONS|REGISTER|SUBSCRIBE|NOTIFY|UPDATE|PRACK|INFO|MESSAGE|REFER|PUBLISH|SIP/2\.0)')
 
         stdout_off = subprocess.check_output((cmd_tshark,
                 '-r', str(out_off),
@@ -673,7 +678,7 @@ class TestDecryptTLS:
 
         stdout_pair = subprocess.check_output((cmd_tshark,
                 '-r', str(out_pair),
-                '-Y', 'websocket',
+                '-Y', 'websocket and sip',
                 '-Tfields',
                 '-e', 'frame.number',
             ), encoding='utf-8', env=test_env)
