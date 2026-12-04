@@ -69,6 +69,18 @@ bool tls_checkpoint_lookup_app_layer(const address *addr_a, uint32_t port_a,
                                      const char **app_protocol,
                                      const char **websocket_extensions);
 
+/**
+ * Apply optional app-layer handoff (WebSocket / SIP) to a TLS session.
+ * Used by TLSC checkpoint bootstrap and by TLSA EPB reload.
+ * Missing/NULL keys mean TLS decrypt only.
+ */
+void tls_apply_app_layer_handoff(SslDecryptSession *ssl,
+                                 conversation_t *conv,
+                                 uint16_t server_port,
+                                 const char *encapsulation,
+                                 const char *app_protocol,
+                                 const char *websocket_extensions);
+
 #ifdef __cplusplus
 }
 #endif /* __cplusplus */
