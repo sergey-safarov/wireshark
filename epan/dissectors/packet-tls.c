@@ -74,6 +74,7 @@
 #include "packet-x509af.h"
 #include "packet-tls.h"
 #include "packet-tls-utils.h"
+#include "packet-tls-checkpoint.h"
 #include "packet-ber.h"
 
 void proto_register_tls(void);
@@ -86,6 +87,7 @@ static unsigned ntlsdecrypt;
 static bool tls_desegment          = true;
 static bool tls_desegment_app_data = true;
 static bool tls_ignore_mac_failed;
+static const char *tls_checkpoint_filename;
 
 #define PORT_HEUR_DEFAULT "443"
 /* Try heuristic dissectors before dissectors assigned to a port.
@@ -362,6 +364,11 @@ ssl_init(void)
     hs_reassembly_id_count = 0;
 
     tls_stream_count = 0;
+
+    tls_checkpoint_reset();
+    if (tls_checkpoint_filename && *tls_checkpoint_filename) {
+        tls_checkpoint_load_file(tls_checkpoint_filename, &ssl_master_key_map);
+    }
 }
 
 static void
@@ -373,6 +380,7 @@ ssl_cleanup(void)
         key_list_stack = NULL;
     }
 #endif
+    tls_checkpoint_reset();
     ssl_common_cleanup(&ssl_master_key_map, &ssl_keylog_file,
                        &ssl_decrypted_data, &ssl_compressed_data);
 }
@@ -730,6 +738,18 @@ dissect_ssl(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, void *data)
 
     ssl_session_save = ssl_session = ssl_get_session(conversation, tls_handle);
     session = &ssl_session->session;
+
+    /* Mid-stream rotated captures: inject traffic secrets + record seq from
+     * a TLS session checkpoint before the first decrypt attempt. */
+    if (!pinfo->fd->visited) {
+        ssl_load_keyfile(ssl_options.keylog_filename, &ssl_keylog_file,
+                         &ssl_master_key_map);
+        tls_checkpoint_try_apply(ssl_session,
+                                 &pinfo->src, pinfo->srcport,
+                                 &pinfo->dst, pinfo->destport,
+                                 &ssl_master_key_map);
+    }
+
     is_from_server = ssl_packet_from_server(session, ssl_associations, pinfo);
 
     if (session->last_nontls_frame != 0 &&
@@ -4567,6 +4587,12 @@ tls_secrets_block_callback(const void *secrets, unsigned size)
     tls_keylog_process_lines(&ssl_master_key_map, (const uint8_t *)secrets, size);
 }
 
+static void
+tls_checkpoint_secrets_block_callback(const void *secrets, unsigned size)
+{
+    tls_checkpoint_process_block(secrets, size, &ssl_master_key_map);
+}
+
 /*********************************************************************
  *
  * Standard Wireshark Protocol Registration and housekeeping
@@ -4993,6 +5019,15 @@ proto_register_tls(void)
              "For troubleshooting ignore the mac check result and decrypt also if the Message Authentication Code (MAC) fails.",
              &tls_ignore_mac_failed);
 
+        prefs_register_filename_preference(ssl_module, "checkpoint_file",
+             "TLS session checkpoint filename",
+             "JSON document (pcap-sip-tls-checkpoint/v1) with mid-session TLS "
+             "state for decrypting hourly rotated captures that start after "
+             "the handshake. Same format as a flow-*.secret sidecar or a "
+             "pcapng TLSC Decryption Secrets Block. Can be used together with "
+             "the (Pre)-Master-Secret log filename for in-slice handshakes.",
+             &tls_checkpoint_filename, false);
+
         /* Port 443 is too overloaded... */
         range_convert_str(wmem_epan_scope(), &tls_try_heuristic_first, PORT_HEUR_DEFAULT, 65535);
         prefs_register_range_preference(ssl_module,
@@ -5030,6 +5065,8 @@ proto_register_tls(void)
     register_follow_stream(proto_tls, "tls_follow", tls_follow_conv_filter, tls_follow_index_filter, tcp_follow_address_filter,
                             tcp_port_to_display, ssl_follow_tap_listener, get_tls_stream_count, NULL);
     secrets_register_type(SECRETS_TYPE_TLS, tls_secrets_block_callback);
+    secrets_register_type(SECRETS_TYPE_TLS_CHECKPOINT,
+                          tls_checkpoint_secrets_block_callback);
 }
 
 static int dissect_tls_sct_ber(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, void *data _U_)

@@ -21,6 +21,7 @@ const char* secrets_type_description(uint32_t type)
      */
     static const value_string secrets_types_vals[] = {
         { SECRETS_TYPE_TLS,             "TLS Key Log" },
+        { SECRETS_TYPE_TLS_CHECKPOINT,  "TLS Session Checkpoint" },
         { SECRETS_TYPE_SSH,             "SSH Key Log" },
         { SECRETS_TYPE_WIREGUARD,       "WireGuard Key Log" },
         { SECRETS_TYPE_ZIGBEE_NWK_KEY,  "Zigbee NWK Key" },
@@ -33,6 +34,8 @@ const char* secrets_type_description(uint32_t type)
     switch (type) {
         case SECRETS_TYPE_TLS:
             return "TLS Key Log";
+        case SECRETS_TYPE_TLS_CHECKPOINT:
+            return "TLS Session Checkpoint";
         case SECRETS_TYPE_SSH:
             return "SSH Key Log";
         case SECRETS_TYPE_WIREGUARD:

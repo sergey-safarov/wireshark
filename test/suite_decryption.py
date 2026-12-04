@@ -389,7 +389,7 @@ class TestDecryptDTLS:
         assert grep_output(stdout, 'UDT')
 
     def test_dtls_srtp_aes_cm_keylog(self, cmd_tshark, capture_file, test_env):
-        '''DTLS-SRTP AES-CM HMAC-SHA1-80 via tls.keylog_file (media-*.srtp.keys).'''
+        '''DTLS-SRTP AES-CM HMAC-SHA1-80 via tls.keylog_file.'''
         key_file = capture_file('dtls-srtp-aes-cm-80.keys')
         stdout = subprocess.check_output((cmd_tshark,
                 '-r', capture_file('dtls-srtp-aes-cm-80.pcap.gz'),
@@ -569,6 +569,26 @@ class TestDecryptTLS:
                 '-z', 'follow,tls,ascii,0',
             ), encoding='utf-8', env=test_env)
         assert grep_output(stdout, 'TLS13-CHACHA20-POLY1305-SHA256')
+
+    def test_tls13_checkpoint_sidecar(self, cmd_tshark, capture_file, test_env):
+        '''TLS 1.3 mid-stream decrypt via pcap-sip-tls-checkpoint/v1 sidecar.'''
+        secret_file = capture_file('tls-checkpoint-mid.secret')
+        stdout = subprocess.check_output((cmd_tshark,
+                '-r', capture_file('tls-checkpoint-mid.pcapng.gz'),
+                '-o', 'tls.checkpoint_file:{}'.format(secret_file),
+                '-q',
+                '-z', 'follow,tls,ascii,0',
+            ), encoding='utf-8', env=test_env)
+        assert grep_output(stdout, r'SIP/2.0')
+
+    def test_tls13_checkpoint_dsb(self, cmd_tshark, capture_file, test_env):
+        '''TLS 1.3 mid-stream decrypt via embedded TLSC Decryption Secrets Block.'''
+        stdout = subprocess.check_output((cmd_tshark,
+                '-r', capture_file('tls-checkpoint-mid-dsb.pcapng.gz'),
+                '-q',
+                '-z', 'follow,tls,ascii,0',
+            ), encoding='utf-8', env=test_env)
+        assert grep_output(stdout, r'SIP/2.0')
 
     def test_tls13_rfc8446(self, cmd_tshark, dirs, features, capture_file, test_env):
         '''TLS 1.3 (normal session, then early data followed by normal data).'''

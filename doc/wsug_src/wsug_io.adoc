@@ -1091,6 +1091,15 @@ _(Pre)-Master-Secret log filename_ preference at a `media-*.srtp.keys` sidecar
 Once SRTP payloads decrypt to clear RTP, use
 menu:Telephony[RTP,RTP Player] / btn:[Play Streams] to listen to the call.
 
+Hourly rotated captures of long-lived TLS (for example WebSocket signaling)
+often start after the handshake. Point the TLS *TLS session checkpoint
+filename* preference (`tls.checkpoint_file`) at the matching `flow-*.secret`
+sidecar, or embed the same JSON in a pcapng Decryption Secrets Block with
+`editcap --inject-secrets tlsc,flow-0001.secret in.pcapng out.pcapng`.
+Use `tls.keylog_file` / `TLSK` together for connections that still handshake
+inside the slice. Field descriptions are in
+link:../tlsc-checkpoint.adoc[TLS Session Checkpoint].
+
 [#ChIOExportObjectsDialog]
 
 ==== The “Export Objects” Dialog Box

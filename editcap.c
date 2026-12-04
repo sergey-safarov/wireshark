@@ -173,6 +173,7 @@ static const struct {
     uint32_t    id;
 } secrets_types[] = {
     { "tls",    SECRETS_TYPE_TLS },
+    { "tlsc",   SECRETS_TYPE_TLS_CHECKPOINT },
     { "ssh",    SECRETS_TYPE_SSH },
     { "wg",     SECRETS_TYPE_WIREGUARD },
     { "opcua",  SECRETS_TYPE_OPCUA },
@@ -1160,6 +1161,13 @@ validate_secrets_file(const char *filename, uint32_t secrets_type, const char *d
         if (g_str_has_prefix(data, "-----BEGIN ") || data[0] == 0x30) {
             fprintf(stderr,
                     "editcap: Warning: \"%s\" is not a key log file, but an unsupported private key file. Decryption will not work.\n",
+                    filename);
+        }
+    } else if (secrets_type == SECRETS_TYPE_TLS_CHECKPOINT) {
+        /* Expect UTF-8 JSON with format pcap-sip-tls-checkpoint/v1. */
+        if (data[0] != '{') {
+            fprintf(stderr,
+                    "editcap: Warning: \"%s\" does not look like a TLS session checkpoint JSON document.\n",
                     filename);
         }
     }

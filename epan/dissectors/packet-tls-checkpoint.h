@@ -1,0 +1,58 @@
+/** @file
+ *
+ * TLS Session Checkpoint (pcap-sip-tls-checkpoint/v1 / TLSC DSB) support
+ * for mid-stream TLS decryption of rotated capture slices.
+ *
+ * Wireshark - Network traffic analyzer
+ * By Gerald Combs <gerald@wireshark.org>
+ * Copyright 1998 Gerald Combs
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#ifndef __PACKET_TLS_CHECKPOINT_H__
+#define __PACKET_TLS_CHECKPOINT_H__
+
+#include <epan/packet.h>
+#include <epan/address.h>
+#include "packet-tls-utils.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif /* __cplusplus */
+
+/**
+ * Reset file-scoped checkpoint state. Called from TLS init/cleanup.
+ */
+void tls_checkpoint_reset(void);
+
+/**
+ * Load a pcap-sip-tls-checkpoint/v1 JSON document from disk (sidecar).
+ * Secrets are merged into @p mk_map; sessions are indexed by 5-tuple.
+ *
+ * @return true if at least one session was indexed.
+ */
+bool tls_checkpoint_load_file(const char *filename, ssl_master_key_map_t *mk_map);
+
+/**
+ * Parse a TLSC DSB payload (UTF-8 JSON) and merge into the index / key map.
+ */
+void tls_checkpoint_process_block(const void *data, unsigned size,
+                                  ssl_master_key_map_t *mk_map);
+
+/**
+ * If @p ssl has no keys yet and a checkpoint session matches the packet
+ * endpoints, bootstrap TLS 1.3 (or 1.2) decrypt state including record seq.
+ *
+ * @return true if a checkpoint was applied.
+ */
+bool tls_checkpoint_try_apply(SslDecryptSession *ssl,
+                              const address *addr_a, uint32_t port_a,
+                              const address *addr_b, uint32_t port_b,
+                              ssl_master_key_map_t *mk_map);
+
+#ifdef __cplusplus
+}
+#endif /* __cplusplus */
+
+#endif /* __PACKET_TLS_CHECKPOINT_H__ */

@@ -1,0 +1,133 @@
+[#tlscCheckpoint]
+
+== TLS Session Checkpoint (TLSC)
+
+Long-lived TLS connections (for example WebSocket signaling that stays open
+for many hours) may be captured in hourly rotated pcapng slices. A slice that
+starts after the TLS handshake has no ClientHello, so the usual NSS key log
+(`TLSK` / `tls.keylog_file`) is not enough: Wireshark never learns the client
+random from the wire, and TLS 1.3 AEAD needs the current implicit record
+sequence number.
+
+A *TLS Session Checkpoint* supplies that mid-session state. The same UTF-8
+JSON document is used as:
+
+* a sidecar file next to the capture (`flow-NNNN.secret`), pointed at by the
+  TLS preference *TLS session checkpoint filename* (`tls.checkpoint_file`);
+* the Secrets Data of a pcapng Decryption Secrets Block (DSB) with Secrets
+  Type `TLSC` (`0x544C5343`, `SECRETS_TYPE_TLS_CHECKPOINT`).
+
+Embed a sidecar with:
+
+----
+editcap --inject-secrets tlsc,flow-0001.secret in.pcapng out.pcapng
+----
+
+=== Relationship to TLSK
+
+`TLSK` (`0x544C534B`) carries NSS SSLKEYLOGFILE lines only. Secrets are keyed
+by client random; record sequence starts at zero after a handshake seen in
+the capture.
+
+`TLSC` carries a full mid-session checkpoint: five-tuple, cipher, randoms,
+secrets, and the *next* record sequence per direction.
+
+=== JSON document (`pcap-sip-tls-checkpoint/v1`)
+
+Top-level object:
+
+`format`:: (string, required) Must be `pcap-sip-tls-checkpoint/v1`.
+
+`slice`:: (object, required)
++
+--
+`id`:: (string) Rotated slice id / basename (for example `"0001"`). Informational; not used for crypto.
+--
+
+`sessions`:: (array, required) Zero or more TLS sessions live at slice start.
+
+==== Session object
+
+`flow`:: (object, required) Normalized handshake client/server five-tuple used to bind the conversation.
++
+--
+`protocol`:: (string) L4 name; currently `"tcp"` only.
+
+`client_ip`:: (string) TLS client address (IPv4 or IPv6 textual).
+
+`client_port`:: (number, u16) TLS client port.
+
+`server_ip`:: (string) TLS server address.
+
+`server_port`:: (number, u16) TLS server port.
+--
+
+`tls_version`:: (string, required) `"1.2"` or `"1.3"`.
+
+`cipher_suite`:: (string, optional) Negotiated suite as `0x` hex, for example `"0x1302"` (TLS_AES_256_GCM_SHA384). Required in practice for mid-stream bootstrap when no ServerHello is present.
+
+`client_random`:: (string, required) 32-byte ClientHello random, lowercase hex (64 characters).
+
+`server_random`:: (string, optional) 32-byte ServerHello random, hex. Required for TLS 1.2 key-block derivation; often present for TLS 1.3 too.
+
+`traffic_epoch`:: (number, optional) TLS 1.3 traffic epoch. Recorders currently emit `0` (application traffic secret N=0). Reserved for KeyUpdate epochs.
+
+`phase`:: (string, required) Session phase at checkpoint time:
++
+--
+`cleartext`:: No traffic keys yet.
+
+`handshake`:: Handshake traffic secrets apply.
+
+`application`:: Application traffic secrets apply (typical for rotated mid-stream slices).
+--
+
+`record_seq`:: (object, required) *Next* TLS record sequence number to use for AEAD (nonce/AAD), per direction.
++
+--
+`client_to_server`:: (number, u64)
+
+`server_to_client`:: (number, u64)
+--
+
+`secrets`:: (object, required) Map of NSS key-log *label* to secret hex string. Labels are uppercase NSS names without the client_random column. Wireshark reconstructs keylog lines as `{LABEL} {client_random} {secret}`.
+
+Common secrets map keys:
+
+* TLS 1.3 application phase: `CLIENT_TRAFFIC_SECRET_0`, `SERVER_TRAFFIC_SECRET_0` (may also include `EXPORTER_SECRET`)
+* TLS 1.3 handshake phase: additionally `CLIENT_HANDSHAKE_TRAFFIC_SECRET`, `SERVER_HANDSHAKE_TRAFFIC_SECRET`
+* TLS 1.2: `MASTER_SECRET` (48-byte hex); treated like a `CLIENT_RANDOM` master-secret keylog line
+
+=== Minimal example
+
+----
+{
+  "format": "pcap-sip-tls-checkpoint/v1",
+  "slice": { "id": "0001" },
+  "sessions": [
+    {
+      "flow": {
+        "protocol": "tcp",
+        "client_ip": "2001:db8:1::137",
+        "client_port": 52796,
+        "server_ip": "2001:db8:2::10",
+        "server_port": 2856
+      },
+      "tls_version": "1.3",
+      "cipher_suite": "0x1302",
+      "client_random": "8c538c236cc016bcccfc65664e2a20e2c8b7e191e99e9997845ab8fb07186d5d",
+      "server_random": "…",
+      "traffic_epoch": 0,
+      "phase": "application",
+      "record_seq": {
+        "client_to_server": 1885,
+        "server_to_client": 1874
+      },
+      "secrets": {
+        "CLIENT_TRAFFIC_SECRET_0": "…",
+        "SERVER_TRAFFIC_SECRET_0": "…"
+      }
+    }
+  ]
+}
+----
