@@ -98,7 +98,7 @@ jobs:
           fetch-depth: 0
       - name: Install deps
         # --install-all includes --install-rpm-deps (rpm-build) and ninja.
-        run: tools/rpm-setup.sh --install-all -y
+        run: tools/os_setup/rpm-setup.sh --install-all -y
       - name: Configure
         run: |
           # Match GitLab .build-rpm: let rpmbuild use available cores.
@@ -144,7 +144,7 @@ jobs:
           fetch-depth: 0
       - name: Install deps
         # debian-setup.sh runs apt-get update and requires root (default in container).
-        run: tools/debian-setup.sh --install-all -y
+        run: tools/os_setup/debian-setup.sh --install-all -y
       - name: Build debian pkg
         run: |
           # Same container checkout ownership issue as the Fedora job.
@@ -186,7 +186,9 @@ jobs:
         with:
           python-version: 3.11
       - name: Install deps
-        run: ./tools/macos-setup-brew.sh --install-required --install-optional --install-dmg-deps
+        # --install-doc-deps pulls in asciidoctor so CMake builds
+        # packaging/macosx/wireshark/Read me first.html required by dmgbuild.
+        run: ./tools/os_setup/macos-setup-brew.sh --install-required --install-optional --install-doc-deps --install-dmg-deps
       - name: Install dmgbuild
         run: pip3 install dmgbuild
       - name: Configure
