@@ -206,12 +206,25 @@ BuildRequires:	libmaxminddb-devel
 %endif
 
 %if %{use_wireshark_group} || "%{use_stratoshark_group}" == "1"
+# On Fedora the wireshark group is owned by wireshark-cli, not this package.
+%if 0%{?fedora}
+%else
 %if 0%{?suse_version}
 # SUSE's groupadd is in this package:
 Requires(pre):	pwdutils
 %else
 # ... while Red Hat's is in this one:
 Requires(pre):	shadow-utils
+%endif
+%endif
+%endif
+
+%if 0%{?fedora}
+# Fedora ships CLI/libs as wireshark-cli and treats "wireshark" as the GUI
+# (or a meta package). Match that layout so local builds install cleanly.
+Requires:	wireshark-cli = %{version}-%{release}
+%if %{with qt5} || %{with qt6}
+Requires:	%{name}-qt = %{version}-%{release}
 %endif
 %endif
 
@@ -228,15 +241,41 @@ and the ability to reassemble multiple protocol packets in order to, for
 example, view a complete TCP stream, save the contents of a file which was
 transferred over HTTP or CIFS, or play back an RTP audio stream.
 
+%if 0%{?fedora}
+This is a metapackage that installs the Wireshark CLI tools (wireshark-cli)
+and the Qt GUI (wireshark-qt).
+%else
 This package contains command-line utilities, plugins, and documentation for
 Wireshark. A Qt graphical user interface is packaged separately.
+%endif
+
+%if 0%{?fedora}
+%package	-n wireshark-cli
+Summary:	Wireshark command-line tools and libraries
+Group:		Applications/Internet
+%if %{use_wireshark_group}
+%if 0%{?suse_version}
+Requires(pre):	pwdutils
+%else
+Requires(pre):	shadow-utils
+%endif
+%endif
+
+%description	-n wireshark-cli
+This package contains command-line utilities, plugins, and documentation for
+Wireshark. A Qt graphical user interface is packaged separately as wireshark-qt.
+%endif
 
 %if %{with qt5} || %{with qt6}
 %package	qt
 Summary:	Wireshark's Qt-based GUI
 Group:		Applications/Internet
 Obsoletes:	wireshark-gnome < %{version} wireshark-gtk < %{version}
+%if 0%{?fedora}
+Requires:	wireshark-cli = %{version}-%{release}
+%else
 Requires:	%{name} = %{version}-%{release}
+%endif
 %if %{with qt5}
 %if 0%{?suse_version}
 BuildRequires:	libQt5Core-devel
@@ -284,7 +323,11 @@ This package contains the Qt Wireshark GUI and desktop integration files.
 %package	devel
 Summary:	Development headers for Wireshark
 Group:		Applications/Internet
+%if 0%{?fedora}
+Requires:	wireshark-cli = %{version}-%{release}
+%else
 Requires:	%{name} = %{version}-%{release}
+%endif
 
 %description devel
 The wireshark-devel package contains the header and other files required for
@@ -295,7 +338,11 @@ development of Wireshark scripts and plugins.
 Summary:	Stratoshark
 Version:	@STRATOSHARK_RPM_VERSION@
 Group:		Applications/System
+%if 0%{?fedora}
+Requires:	wireshark-cli = @RPM_VERSION@-%{release}
+%else
 Requires:	%{name} = @RPM_VERSION@-%{release}
+%endif
 BuildRequires:	falcosecurity-libs-devel
 Requires:	falcosecurity-libs
 %if %{with qt5}
@@ -537,7 +584,11 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/org.wireshark.Stratos
 %endif
 
 %if %{use_wireshark_group} || "%{use_stratoshark_group}" == "1"
+%if 0%{?fedora}
+%pre -n wireshark-cli
+%else
 %pre
+%endif
 %if %{use_wireshark_group}
 getent group wireshark >/dev/null || groupadd -r wireshark
 %endif
@@ -548,9 +599,15 @@ getent group stratoshark >/dev/null || groupadd -r stratoshark
 
 %endif
 
+%if 0%{?fedora}
+%post -n wireshark-cli -p /sbin/ldconfig
+
+%postun -n wireshark-cli -p /sbin/ldconfig
+%else
 %post -p /sbin/ldconfig
 
 %postun -p /sbin/ldconfig
+%endif
 
 %if %{with qt5} || %{with qt6}
 %post qt
@@ -574,7 +631,15 @@ update-desktop-database %{_datadir}/applications &> /dev/null ||:
 update-mime-database %{_datadir}/mime &> /dev/null || :
 %endif
 
+%if 0%{?fedora}
+# Metapackage — payload lives in wireshark-cli / wireshark-qt.
 %files
+%defattr(-,root,root)
+
+%files -n wireshark-cli
+%else
+%files
+%endif
 
 %defattr(-,root,root)
 %doc AUTHORS README.md
