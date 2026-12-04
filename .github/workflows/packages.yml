@@ -1,0 +1,241 @@
+# Multi-platform unsigned Wireshark packages for GitHub forks / release branches.
+#
+# Free runners (public repos): ubuntu-latest, windows-2022, macos-latest are free
+# and unlimited on public repositories. Larger runners are NOT free.
+#
+# Fedora and Debian are not available as GitHub-hosted VMs; those jobs run in
+# containers on ubuntu-latest (fedora:45 / debian:stable).
+#
+# Artifacts are unsigned (no Authenticode / Apple notarization / GPG). Official
+# signed packages remain on GitLab CI.
+#
+# On tag pushes (v*), packages are also attached to the GitHub Release for that tag
+# (creating the release if needed). Branch pushes only upload workflow artifacts.
+name: Packages
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [release-4.6]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows NSIS
+    runs-on: windows-2022
+    env:
+      PLATFORM: x64
+      WIRESHARK_BASE_DIR: C:\Development
+      CMAKE_PREFIX_PATH: D:\a\wireshark\Qt\6.8.3\msvc2022_64
+      WIRESHARK_VERSION_EXTRA: -gha
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Choco install
+        run: choco install -y --force --no-progress xsltproc nsis winflexbison3 cmake
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          arch: win64_msvc2022_64
+          version: 6.8.3
+          modules: 'qt5compat'
+      - name: Add msbuild to PATH
+        uses: microsoft/setup-msbuild@v3
+        with:
+          vs-version: 17.13
+      - name: Set MSVC command prompt
+        uses: TheMrMilchmann/setup-msvc-dev@v4
+        with:
+          arch: x64
+      - name: Mkdir
+        run: mkdir build
+      - name: Cmake
+        run: cmake -DCMAKE_SYSTEM_VERSION="10.0.20348.0" -A x64 ..
+        env:
+          PLATFORM: x64
+          WIRESHARK_BASE_DIR: C:/wireshark-libs
+        working-directory: build
+      - name: Build
+        run: cmake --build . --config RelWithDebInfo
+        working-directory: build
+      - name: Build guides
+        run: cmake --build . --config RelWithDebInfo --target user_guide_html
+        working-directory: build
+      - name: Build Windows pkg
+        run: |
+          msbuild /m /p:Configuration=RelWithDebInfo wireshark_nsis_prep.vcxproj
+          msbuild /m /p:Configuration=RelWithDebInfo wireshark_nsis.vcxproj
+        working-directory: build
+      - name: Upload Windows packages
+        uses: actions/upload-artifact@v6
+        with:
+          name: windows-nsis
+          path: build/packaging/nsis/*exe
+          retention-days: 14
+          if-no-files-found: error
+
+  fedora45:
+    name: Fedora 45 RPM
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:45
+    env:
+      WIRESHARK_VERSION_EXTRA: -gha
+      FORCE_CMAKE_NINJA_NON_VERBOSE: 1
+    steps:
+      - name: Install git
+        run: dnf install -y git
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install deps
+        # --install-all includes --install-rpm-deps (rpm-build) and ninja.
+        run: tools/rpm-setup.sh --install-all -y
+      - name: Configure
+        run: |
+          # Match GitLab .build-rpm: let rpmbuild use available cores.
+          echo "RPM_BUILD_NCPUS=$(( $(getconf _NPROCESSORS_ONLN) + 2 ))" >> "$GITHUB_ENV"
+          # Checkout runs as a different uid than the container user; git-export-release.sh
+          # needs this or dist fails with "dubious ownership".
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config --global user.email "ci@github.actions"
+          git config --global user.name "GitHub Actions"
+          mkdir build
+          cd build
+          ../tools/make-version.py --set-release ..
+          # /usr prefix so RPM _prefix matches Fedora packaging layout.
+          cmake -G Ninja -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_stratoshark=ON ..
+      - name: Build RPM
+        working-directory: build
+        run: ninja wireshark_rpm
+      - name: Upload RPM packages
+        uses: actions/upload-artifact@v6
+        with:
+          name: fedora45-rpm
+          path: build/packaging/rpm/RPMS/**/*.rpm
+          retention-days: 14
+          if-no-files-found: error
+
+  debian:
+    name: Debian deb
+    runs-on: ubuntu-latest
+    container:
+      image: debian:stable
+    env:
+      WIRESHARK_VERSION_EXTRA: -gha
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install git and ca-certificates
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install deps
+        # debian-setup.sh runs apt-get update and requires root (default in container).
+        run: tools/debian-setup.sh --install-all -y
+      - name: Build debian pkg
+        run: |
+          # Same container checkout ownership issue as the Fedora job.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          ln --symbolic --no-dereference --force packaging/debian
+          # Ignore changed symbols (on development / release branches).
+          export DPKG_GENSYMBOLS_CHECK_LEVEL=0
+          tools/make-version.py --set-release .
+          export DEB_BUILD_OPTIONS="nocheck parallel=$(( $(getconf _NPROCESSORS_ONLN) + 2 ))"
+          export DH_QUIET=1
+          export MAKEFLAGS=--silent
+          dpkg-buildpackage -b -us -uc -jauto
+      - name: Move deb packages
+        run: |
+          mkdir deb
+          mv ../*.deb deb/
+      - name: Upload deb packages
+        uses: actions/upload-artifact@v6
+        with:
+          name: debian-deb
+          path: deb
+          retention-days: 14
+          if-no-files-found: error
+
+  macos:
+    name: macOS DMG
+    runs-on: macos-latest
+    env:
+      WIRESHARK_VERSION_EXTRA: -gha
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v6
+        with:
+          python-version: 3.11
+      - name: Install deps
+        run: ./tools/macos-setup-brew.sh --install-required --install-optional --install-dmg-deps
+      - name: Install dmgbuild
+        run: pip3 install dmgbuild
+      - name: Configure
+        run: |
+          mkdir build
+          cd build
+          ../tools/make-version.py --set-release ..
+          cmake -GNinja ..
+      - name: Build
+        working-directory: build
+        run: ninja
+      - name: Build dmg
+        working-directory: build
+        run: ninja wireshark_dmg
+      - name: Upload dmg packages
+        uses: actions/upload-artifact@v6
+        with:
+          name: macos-dmg
+          path: build/run/*dmg
+          retention-days: 14
+          if-no-files-found: error
+
+  release:
+    name: Attach to GitHub Release
+    # Only publish when a v* tag was pushed (not on branch / workflow_dispatch).
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, fedora45, debian, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-release-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - name: Download package artifacts
+        uses: actions/download-artifact@v6
+        with:
+          path: dist
+      - name: List packages
+        run: find dist -type f | sort
+      - name: Create or update release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/**/*.exe
+            dist/**/*.rpm
+            dist/**/*.deb
+            dist/**/*.dmg
