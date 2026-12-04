@@ -83,6 +83,10 @@ Summary:	The world's foremost protocol analyzer
 Name:		wireshark
 Version:	@RPM_VERSION@
 Release:	1%{?dist}
+# Fedora distro packages use Epoch 1; match that so local builds can replace them.
+%if 0%{?fedora}
+Epoch:		1
+%endif
 License:	GPL-2.0-or-later
 Group:		Applications/Internet
 Source:		https://www.wireshark.org/download/src/%{name}-%{package_version}.tar.xz
@@ -96,6 +100,10 @@ BuildRequires:	rpm-build >= 4.13.0
 
 BuildRequires:	cmake >= 3.13
 BuildRequires:	python3
+%if 0%{?fedora}
+# For %{_sysusersdir} and group(wireshark) Provides generation.
+BuildRequires:	systemd-rpm-macros
+%endif
 %if %{with toolchain_clang}
 BuildRequires:	clang
 %else
@@ -222,9 +230,9 @@ Requires(pre):	shadow-utils
 %if 0%{?fedora}
 # Fedora ships CLI/libs as wireshark-cli and treats "wireshark" as the GUI
 # (or a meta package). Match that layout so local builds install cleanly.
-Requires:	wireshark-cli = %{version}-%{release}
+Requires:	wireshark-cli = %{epoch}:%{version}-%{release}
 %if %{with qt5} || %{with qt6}
-Requires:	%{name}-qt = %{version}-%{release}
+Requires:	%{name}-qt = %{epoch}:%{version}-%{release}
 %endif
 %endif
 
@@ -272,7 +280,7 @@ Summary:	Wireshark's Qt-based GUI
 Group:		Applications/Internet
 Obsoletes:	wireshark-gnome < %{version} wireshark-gtk < %{version}
 %if 0%{?fedora}
-Requires:	wireshark-cli = %{version}-%{release}
+Requires:	wireshark-cli = %{epoch}:%{version}-%{release}
 %else
 Requires:	%{name} = %{version}-%{release}
 %endif
@@ -324,7 +332,7 @@ This package contains the Qt Wireshark GUI and desktop integration files.
 Summary:	Development headers for Wireshark
 Group:		Applications/Internet
 %if 0%{?fedora}
-Requires:	wireshark-cli = %{version}-%{release}
+Requires:	wireshark-cli = %{epoch}:%{version}-%{release}
 %else
 Requires:	%{name} = %{version}-%{release}
 %endif
@@ -339,7 +347,7 @@ Summary:	Stratoshark
 Version:	@STRATOSHARK_RPM_VERSION@
 Group:		Applications/System
 %if 0%{?fedora}
-Requires:	wireshark-cli = @RPM_VERSION@-%{release}
+Requires:	wireshark-cli = %{epoch}:@RPM_VERSION@-%{release}
 %else
 Requires:	%{name} = @RPM_VERSION@-%{release}
 %endif
@@ -543,6 +551,15 @@ This package contains the Stratoshark GUI and desktop integration files.
 %cmake_install --component ReleaseNotes
 %endif
 
+%if 0%{?fedora}
+# Provide group(wireshark) like the distro package so dumpcap's
+# %attr(..., wireshark) Requires can be satisfied without pulling Fedora's RPM.
+mkdir -p %{buildroot}%{_sysusersdir}
+cat > %{buildroot}%{_sysusersdir}/wireshark.conf <<'EOF'
+g wireshark - -
+EOF
+%endif
+
 # If we're being installed in an unusual prefix tell the loader where
 # to find our libraries.
 %if "%{_prefix}" != "/usr"
@@ -692,6 +709,10 @@ update-mime-database %{_datadir}/mime &> /dev/null || :
 
 %config(noreplace) %{_datadir}/wireshark/diameter/dictionary.ent
 %{_datadir}/wireshark
+
+%if 0%{?fedora}
+%{_sysusersdir}/wireshark.conf
+%endif
 
 %if 0%{?install_ld_so_conf}
 /etc/ld.so.conf.d/wireshark.conf
