@@ -32,6 +32,10 @@ the capture.
 `TLSC` carries a full mid-session checkpoint: five-tuple, cipher, randoms,
 secrets, and the *next* record sequence per direction.
 
+For a dedicated side-by-side comparison (including sparse export with
+TLSK + per-packet TLSP EPB state), see
+link:tls-dsb-secrets.adoc[TLS Decryption Secrets Blocks (TLSK vs TLSC)].
+
 === JSON document (`pcap-sip-tls-checkpoint/v1`)
 
 Top-level object:

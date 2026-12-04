@@ -1651,7 +1651,8 @@ void StratosharkMainWindow::exportSelectedPackets() {
 //#endif
 
         /* Attempt to save the file */
-        status = cf_export_specified_packets(capture_file_.capFile(), qUtf8Printable(file_name), &range, file_type, compression_type);
+        status = cf_export_specified_packets(capture_file_.capFile(), qUtf8Printable(file_name), &range, file_type, compression_type,
+                esp_dlg.exportTlsPacketState());
         switch (status) {
 
         case CF_WRITE_OK:

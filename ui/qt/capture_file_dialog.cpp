@@ -49,6 +49,7 @@ CaptureFileDialog::CaptureFileDialog(QWidget *parent, capture_file *cf) :
     cap_file_(cf),
     display_filter_edit_(NULL),
     default_ft_(-1),
+    export_tls_packet_state_cb_(NULL),
     save_bt_(NULL),
     help_topic_(TOPIC_ACTION_NONE)
 {
@@ -505,6 +506,10 @@ wtap_compression_type CaptureFileDialog::compressionType() {
     return compress_group_box_.compressionType();
 }
 
+bool CaptureFileDialog::exportTlsPacketState() const {
+    return export_tls_packet_state_cb_ && export_tls_packet_state_cb_->isChecked();
+}
+
 void CaptureFileDialog::addDisplayFilterEdit(QString &display_filter) {
     QGridLayout *fd_grid = qobject_cast<QGridLayout*>(layout());
 
@@ -649,6 +654,12 @@ check_savability_t CaptureFileDialog::exportSelectedPackets(QString &file_name, 
     setLabelText(FileType, tr("Export as:"));
 
     addRangeControls(left_v_box_, range, selRange);
+    export_tls_packet_state_cb_ = new QCheckBox(tr("Export per-packet TLS decryption state"), this);
+    export_tls_packet_state_cb_->setToolTip(tr(
+        "Omit TLSC checkpoints and attach per-record TLS sequence state on each "
+        "packet so sparse marked-packet exports remain decryptable. Requires pcapng. "
+        "TLS session keys (TLSK) are kept or synthesized."));
+    left_v_box_.addWidget(export_tls_packet_state_cb_, 0, Qt::AlignTop);
     addGzipControls(right_v_box_);
     button_box = addHelpButton(HELP_EXPORT_FILE_DIALOG);
 

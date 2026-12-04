@@ -79,6 +79,7 @@ public:
     int mergeType();
     int selectedFileType();
     wtap_compression_type compressionType();
+    bool exportTlsPacketState() const;
 
 private:
     capture_file *cap_file_;
@@ -121,6 +122,7 @@ private:
     CompressionGroupBox compress_group_box_;
 
     PacketRangeGroupBox packet_range_group_box_;
+    QCheckBox *export_tls_packet_state_cb_;
     QPushButton *save_bt_;
     topic_action_e help_topic_;
 

@@ -75,6 +75,7 @@
 #include "packet-tls.h"
 #include "packet-tls-utils.h"
 #include "packet-tls-checkpoint.h"
+#include "packet-tls-packet-state.h"
 #include "packet-ber.h"
 
 void proto_register_tls(void);
@@ -366,6 +367,7 @@ ssl_init(void)
     tls_stream_count = 0;
 
     tls_checkpoint_reset();
+    tls_packet_state_reset();
     if (tls_checkpoint_filename && *tls_checkpoint_filename) {
         tls_checkpoint_load_file(tls_checkpoint_filename, &ssl_master_key_map);
     }
@@ -381,6 +383,7 @@ ssl_cleanup(void)
     }
 #endif
     tls_checkpoint_reset();
+    tls_packet_state_reset();
     ssl_common_cleanup(&ssl_master_key_map, &ssl_keylog_file,
                        &ssl_decrypted_data, &ssl_compressed_data);
 }
@@ -748,6 +751,11 @@ dissect_ssl(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, void *data)
                                  &pinfo->src, pinfo->srcport,
                                  &pinfo->dst, pinfo->destport,
                                  &ssl_master_key_map);
+        /* Sparse exports: bootstrap from TLSK + TLSP EPB when TLSC is absent. */
+        if (pinfo->rec && pinfo->rec->block) {
+            tls_packet_state_try_bootstrap(ssl_session, pinfo->rec->block,
+                                           &ssl_master_key_map, pinfo);
+        }
     }
 
     is_from_server = ssl_packet_from_server(session, ssl_associations, pinfo);
@@ -1299,21 +1307,65 @@ decrypt_ssl3_record(tvbuff_t *tvb, packet_info *pinfo, uint32_t offset, SslDecry
         return false;
     }
 
-    /* run decryption and add decrypted payload to protocol data, if decryption
-     * is successful*/
-    ssl_decrypted_data_avail = ssl_decrypted_data.data_len;
-    success = ssl_decrypt_record(pinfo->pool, ssl, decoder, content_type, record_version, tls_ignore_mac_failed,
-                           tvb_get_ptr(tvb, offset, record_length), record_length, NULL, 0,
-                           &ssl_compressed_data, &ssl_decrypted_data, &ssl_decrypted_data_avail) == 0;
-    /*  */
-    if (!success) {
-        /* save data to update IV if valid session key is obtained later */
-        data_for_iv = (direction != 0) ? &ssl->server_data_for_iv : &ssl->client_data_for_iv;
-        data_for_iv_len = (record_length < 24) ? record_length : 24;
-        ssl_data_set(data_for_iv, (const unsigned char*)tvb_get_ptr(tvb, offset + record_length - data_for_iv_len, data_for_iv_len), data_for_iv_len);
+    /*
+     * Sparse exports may carry per-record AEAD sequence in an EPB TLSP option.
+     * Prefer that over the stream decoder seq (and over TLSC bootstrap).
+     * Match by offset; if the initial direction guess was wrong, flip decoder.
+     */
+    {
+        uint64_t forced_seq = 0;
+        uint32_t abs_offset = (uint32_t)(tvb_raw_offset(tvb) + offset);
+        wtap_block_t pkt_block = (pinfo->rec) ? pinfo->rec->block : NULL;
+        bool from_server = direction != 0;
+
+        if (tls_packet_state_lookup_seq(pkt_block, abs_offset, from_server,
+                                        &forced_seq, NULL)) {
+            /* matched with current direction guess */
+        } else if (tls_packet_state_lookup_seq(pkt_block, abs_offset, !from_server,
+                                               &forced_seq, NULL)) {
+            from_server = !from_server;
+            direction = from_server ? 1 : 0;
+            decoder = from_server ? ssl->server : ssl->client;
+            ssl_debug_printf("decrypt_ssl3_record: TLSP direction flip, now %s\n",
+                             from_server ? "server" : "client");
+        } else {
+            forced_seq = UINT64_MAX; /* no TLSP match */
+        }
+        if (decoder && forced_seq != UINT64_MAX) {
+            ssl_debug_printf("decrypt_ssl3_record: forcing seq %" PRIu64 " from EPB TLSP\n",
+                             forced_seq);
+            decoder->seq = forced_seq;
+        }
     }
-    if (success) {
-        tls_save_decrypted_record(pinfo, tvb_raw_offset(tvb)+offset, ssl, content_type, decoder, allow_fragments, curr_layer_num_ssl);
+
+    /* Capture AEAD seq before ssl_decrypt_record increments it. */
+    {
+        uint64_t seq_used = decoder->seq;
+        uint32_t abs_offset = (uint32_t)(tvb_raw_offset(tvb) + offset);
+
+        /* run decryption and add decrypted payload to protocol data, if decryption
+         * is successful*/
+        ssl_decrypted_data_avail = ssl_decrypted_data.data_len;
+        success = ssl_decrypt_record(pinfo->pool, ssl, decoder, content_type, record_version, tls_ignore_mac_failed,
+                               tvb_get_ptr(tvb, offset, record_length), record_length, NULL, 0,
+                               &ssl_compressed_data, &ssl_decrypted_data, &ssl_decrypted_data_avail) == 0;
+        /*  */
+        if (!success) {
+            /* save data to update IV if valid session key is obtained later */
+            data_for_iv = (direction != 0) ? &ssl->server_data_for_iv : &ssl->client_data_for_iv;
+            data_for_iv_len = (record_length < 24) ? record_length : 24;
+            ssl_data_set(data_for_iv, (const unsigned char*)tvb_get_ptr(tvb, offset + record_length - data_for_iv_len, data_for_iv_len), data_for_iv_len);
+        }
+        if (success) {
+            if (content_type == SSL_ID_APP_DATA &&
+                (ssl->state & SSL_CLIENT_RANDOM) &&
+                ssl->client_random.data_len == 32) {
+                tls_packet_state_record(pinfo, abs_offset, direction != 0, seq_used,
+                                        ssl->client_random.data);
+                tls_save_crandom(ssl, &ssl_master_key_map);
+            }
+            tls_save_decrypted_record(pinfo, abs_offset, ssl, content_type, decoder, allow_fragments, curr_layer_num_ssl);
+        }
     }
     return success;
 }

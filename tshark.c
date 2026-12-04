@@ -83,6 +83,8 @@
 #include "ui/dissect_opts.h"
 #include "ui/ssl_key_export.h"
 #include "ui/failure_message.h"
+#include <epan/dissectors/packet-tls-packet-state.h>
+#include <wiretap/secrets-types.h>
 #include "ui/capture_opts.h"
 #if defined(HAVE_LIBSMI)
 #include "epan/oids.h"
@@ -142,8 +144,15 @@
 #define LONGOPT_PRINT_TIMERS            LONGOPT_BASE_APPLICATION+9
 #define LONGOPT_GLOBAL_PROFILE          LONGOPT_BASE_APPLICATION+10
 #define LONGOPT_COMPRESS                LONGOPT_BASE_APPLICATION+11
+#define LONGOPT_EXPORT_TLS_PACKET_STATE LONGOPT_BASE_APPLICATION+12
 
 capture_file cfile;
+
+/* When writing with -w, strip TLSC DSBs and attach per-packet TLS EPB state. */
+static bool export_tls_packet_state;
+/* Initial DSBs (TLSC stripped); late TLSK may be appended to growing. */
+static GArray *export_tls_dsbs_initial;
+static GArray *export_tls_dsbs_growing;
 
 static uint32_t cum_bytes;
 static frame_data ref_frame;
@@ -268,6 +277,36 @@ static void show_print_file_io_error(void);
 static bool write_preamble(capture_file *cf);
 static bool print_packet(capture_file *cf, epan_dissect_t *edt);
 static bool write_finale(void);
+
+static bool
+dump_rec_maybe_with_tls_packet_state(wtap_dumper *pdh, wtap_rec *rec,
+                                     uint32_t frame_num, int *err, char **err_info)
+{
+    wtap_block_t orig_block;
+    wtap_block_t owned_block = NULL;
+    bool ok;
+    bool was_modified;
+
+    if (!export_tls_packet_state) {
+        return wtap_dump(pdh, rec, err, err_info);
+    }
+
+    orig_block = rec->block;
+    was_modified = rec->block_was_modified;
+    if (orig_block) {
+        owned_block = wtap_block_make_copy(orig_block);
+    } else {
+        owned_block = wtap_block_create(WTAP_BLOCK_PACKET);
+    }
+    tls_packet_state_attach_to_block(owned_block, frame_num);
+    rec->block = owned_block;
+    rec->block_was_modified = true;
+    ok = wtap_dump(pdh, rec, err, err_info);
+    rec->block = orig_block;
+    rec->block_was_modified = was_modified;
+    wtap_block_unref(owned_block);
+    return ok;
+}
 
 static GHashTable *output_only_tables;
 
@@ -524,6 +563,9 @@ print_usage(FILE *output)
     fprintf(output, "  -w <outfile|->           write packets to a pcapng-format file named \"outfile\"\n");
     fprintf(output, "                           (or '-' for stdout). If the output filename has the\n");
     fprintf(output, "                           .gz extension, it will be compressed to a gzip archive\n");
+    fprintf(output, "  --export-tls-packet-state\n");
+    fprintf(output, "                           with -w, omit TLSC DSBs and attach per-packet TLS\n");
+    fprintf(output, "                           decryption state (TLSP EPB options); requires pcapng\n");
     fprintf(output, "  --capture-comment <comment>\n");
     fprintf(output, "                           add a capture file comment, if supported\n");
     fprintf(output, "  -C <config profile>      start with specified configuration profile\n");
@@ -992,9 +1034,11 @@ must_do_dissection(dfilter_t *rfcode, dfilter_t *dfcode,
 
        we're exporting PDUs;
 
+       we're attaching per-packet TLS decryption state on write;
+
        we're using any taps that need dissection. */
     return print_packet_info || rfcode || dfcode || pdu_export_arg ||
-        tap_listeners_require_dissection();
+        export_tls_packet_state || tap_listeners_require_dissection();
 }
 
 #ifdef HAVE_LIBPCAP
@@ -1060,6 +1104,7 @@ main(int argc, char *argv[])
         {"print", ws_no_argument, NULL, 'P'},
         {"export-objects", ws_required_argument, NULL, LONGOPT_EXPORT_OBJECTS},
         {"export-tls-session-keys", ws_required_argument, NULL, LONGOPT_EXPORT_TLS_SESSION_KEYS},
+        {"export-tls-packet-state", ws_no_argument, NULL, LONGOPT_EXPORT_TLS_PACKET_STATE},
         {"color", ws_no_argument, NULL, LONGOPT_COLOR},
         {"no-duplicate-keys", ws_no_argument, NULL, LONGOPT_NO_DUPLICATE_KEYS},
         {"elastic-mapping-filter", ws_required_argument, NULL, LONGOPT_ELASTIC_MAPPING_FILTER},
@@ -1872,6 +1917,12 @@ main(int argc, char *argv[])
             case LONGOPT_EXPORT_TLS_SESSION_KEYS:   /* --export-tls-session-keys */
                 tls_session_keys_file = ws_optarg;
                 break;
+            case LONGOPT_EXPORT_TLS_PACKET_STATE:   /* --export-tls-packet-state */
+                export_tls_packet_state = true;
+                /* Two-pass so used_crandom/TLSP fill before write; also opens
+                 * the input with random access for the second pass. */
+                perform_two_pass_analysis = true;
+                break;
             case LONGOPT_COLOR: /* print in color where appropriate */
                 dissect_color = true;
                 /* This has no effect if we don't print packet info or filter
@@ -2070,6 +2121,11 @@ main(int argc, char *argv[])
            we should print packet information */
         if (!quiet)
             print_packet_info = true;
+        if (export_tls_packet_state) {
+            cmdarg_err("--export-tls-packet-state requires writing to a capture file (-w).");
+            exit_status = WS_EXIT_INVALID_OPTION;
+            goto clean_exit;
+        }
     } else {
         const char *save_file = output_file_name;
         /* We're saving to a file; if we're writing to the standard output.
@@ -3937,7 +3993,7 @@ process_cap_file_second_pass(capture_file *cf, wtap_dumper *pdh,
             write_framenum++;
             if (pdh != NULL) {
                 ws_debug("tshark: writing packet #%d to outfile packet #%d", framenum, write_framenum);
-                if (!wtap_dump(pdh, &rec, err, err_info)) {
+                if (!dump_rec_maybe_with_tls_packet_state(pdh, &rec, fdata->num, err, err_info)) {
                     /* Error writing to the output file. */
                     ws_debug("tshark: error writing to a capture file (%d)", *err);
                     *err_framenum = framenum;
@@ -4082,7 +4138,7 @@ process_cap_file_single_pass(capture_file *cf, wtap_dumper *pdh,
             if (pdh != NULL) {
                 ws_debug("tshark: writing packet #%d to outfile as #%d",
                         framenum, write_framenum);
-                if (!wtap_dump(pdh, &rec, err, err_info)) {
+                if (!dump_rec_maybe_with_tls_packet_state(pdh, &rec, framenum, err, err_info)) {
                     /* Error writing to the output file. */
                     ws_debug("tshark: error writing to a capture file (%d)", *err);
                     *err_framenum = framenum;
@@ -4181,6 +4237,22 @@ process_cap_file(capture_file *cf, char *save_file, int out_file_type,
         /* Set up to write to the capture file. */
         wtap_dump_params_init_no_idbs(&params, cf->provider.wth);
 
+        if (export_tls_packet_state) {
+            if (out_file_type != wtap_pcapng_file_type_subtype()) {
+                cmdarg_err("--export-tls-packet-state requires pcapng output (-F pcapng).");
+                status = PROCESS_FILE_NO_FILE_PROCESSED;
+                goto out;
+            }
+            /*
+             * Strip TLSC now. TLSK may be synthesized after the first pass
+             * once used_crandom is populated.
+             */
+            export_tls_dsbs_initial = tls_packet_state_filter_dsbs_for_export(cf->provider.wth);
+            export_tls_dsbs_growing = g_array_new(FALSE, FALSE, sizeof(wtap_block_t));
+            params.dsbs_initial = export_tls_dsbs_initial;
+            params.dsbs_growing = export_tls_dsbs_growing;
+        }
+
         /* If we don't have an application name add TShark */
         if (wtap_block_get_string_option_value(g_array_index(params.shb_hdrs, wtap_block_t, 0), OPT_SHB_USERAPPL, &shb_user_appl) != WTAP_OPTTYPE_SUCCESS) {
             /* this is free'd by wtap_block_unref() later */
@@ -4261,6 +4333,31 @@ process_cap_file(capture_file *cf, char *save_file, int out_file_type,
         tshark_elapsed.elapsed_first_pass = g_get_monotonic_time() - elapsed_start;
 
         ws_debug("tshark: done with first pass");
+
+        if (export_tls_packet_state && export_tls_dsbs_growing &&
+            first_pass_status != PASS_INTERRUPTED) {
+            bool have_tlsk = false;
+            unsigned i;
+            wtap_block_t tlsk;
+
+            if (export_tls_dsbs_initial) {
+                for (i = 0; i < export_tls_dsbs_initial->len; i++) {
+                    wtap_block_t b = g_array_index(export_tls_dsbs_initial, wtap_block_t, i);
+                    wtapng_dsb_mandatory_t *dsb =
+                        (wtapng_dsb_mandatory_t *)wtap_block_get_mandatory_data(b);
+                    if (dsb && dsb->secrets_type == SECRETS_TYPE_TLS) {
+                        have_tlsk = true;
+                        break;
+                    }
+                }
+            }
+            if (!have_tlsk) {
+                tlsk = tls_packet_state_create_tlsk_dsb();
+                if (tlsk) {
+                    g_array_append_val(export_tls_dsbs_growing, tlsk);
+                }
+            }
+        }
 
         if (first_pass_status == PASS_INTERRUPTED) {
             /* The first pass was interrupted; skip the second pass.

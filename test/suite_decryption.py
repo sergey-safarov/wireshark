@@ -618,6 +618,67 @@ class TestDecryptTLS:
         assert grep_output(stdout, r'REGISTER')
         assert grep_output(stdout, r'SIP/2.0')
 
+    def test_tls13_sparse_export_packet_state(self, cmd_tshark, capture_file, test_env, tmp_path):
+        '''Sparse mid-stream export decrypts with --export-tls-packet-state.'''
+        src = capture_file('tls-checkpoint-mid-dsb.pcapng.gz')
+        # Discover SIP frames; use a late frame so TLSC checkpoint seq alone fails.
+        fields = subprocess.check_output((cmd_tshark,
+                '-r', src,
+                '-Y', 'sip',
+                '-Tfields',
+                '-e', 'frame.number',
+            ), encoding='utf-8', env=test_env).strip().splitlines()
+        assert len(fields) >= 2
+        late = fields[-1]
+        # Also export a non-contiguous pair (first + last) with the flag on.
+        sparse = '{},{}'.format(fields[0], fields[-1])
+        out_on = tmp_path / 'sparse-tlsp.pcapng'
+        out_off = tmp_path / 'sparse-plain.pcapng'
+        out_pair = tmp_path / 'sparse-pair-tlsp.pcapng'
+
+        subprocess.check_call((cmd_tshark,
+                '-r', src,
+                '-Y', 'frame.number=={}'.format(late),
+                '-w', str(out_on),
+                '--export-tls-packet-state',
+            ), env=test_env)
+        subprocess.check_call((cmd_tshark,
+                '-r', src,
+                '-Y', 'frame.number=={}'.format(late),
+                '-w', str(out_off),
+            ), env=test_env)
+        subprocess.check_call((cmd_tshark,
+                '-r', src,
+                '-Y', 'frame.number in {{{}}}'.format(sparse),
+                '-w', str(out_pair),
+                '--export-tls-packet-state',
+            ), env=test_env)
+
+        # Decrypted payload is WebSocket; app_protocol=sip is not in TLSK+TLSP.
+        stdout_on = subprocess.check_output((cmd_tshark,
+                '-r', str(out_on),
+                '-Y', 'websocket',
+                '-Tfields',
+                '-e', 'frame.number',
+            ), encoding='utf-8', env=test_env)
+        assert grep_output(stdout_on, r'^[0-9]+')
+
+        stdout_off = subprocess.check_output((cmd_tshark,
+                '-r', str(out_off),
+                '-Y', 'websocket',
+                '-Tfields',
+                '-e', 'frame.number',
+            ), encoding='utf-8', env=test_env)
+        assert not grep_output(stdout_off, r'^[0-9]+')
+
+        stdout_pair = subprocess.check_output((cmd_tshark,
+                '-r', str(out_pair),
+                '-Y', 'websocket',
+                '-Tfields',
+                '-e', 'frame.number',
+            ), encoding='utf-8', env=test_env)
+        assert len(stdout_pair.strip().splitlines()) >= 2
+
     def test_tls13_checkpoint_decrypt_only(self, cmd_tshark, capture_file, test_env):
         '''Checkpoint without handoff keys still decrypts TLS (Follow TLS shows SIP).'''
         secret_file = capture_file('tls-checkpoint-mid-decrypt-only.secret')

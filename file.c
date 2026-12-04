@@ -44,6 +44,7 @@
 #include <epan/addr_resolv.h>
 #include <epan/color_filters.h>
 #include <epan/secrets.h>
+#include <epan/dissectors/packet-tls-packet-state.h>
 
 #include "cfile.h"
 #include "file.h"
@@ -5168,6 +5169,7 @@ typedef struct {
     const char  *fname;
     int          file_type;
     bool         export;
+    bool         export_tls_packet_state;
 } save_callback_args_t;
 
 /*
@@ -5185,6 +5187,7 @@ save_record(capture_file *cf, frame_data *fdata, wtap_rec *rec, void *argsp)
     int           err;
     char         *err_info;
     wtap_block_t pkt_block;
+    wtap_block_t owned_block = NULL;
 
     /* Copy the record information from what was read in from the file. */
     new_rec = *rec;
@@ -5198,6 +5201,18 @@ save_record(capture_file *cf, frame_data *fdata, wtap_rec *rec, void *argsp)
     new_rec.block  = pkt_block;
     new_rec.block_was_modified = fdata->has_modified_block ? true : false;
 
+    if (args->export_tls_packet_state) {
+        /* Clone so we do not mutate the source capture's packet block. */
+        if (pkt_block) {
+            owned_block = wtap_block_make_copy(pkt_block);
+        } else {
+            owned_block = wtap_block_create(WTAP_BLOCK_PACKET);
+        }
+        tls_packet_state_attach_to_block(owned_block, fdata->num);
+        new_rec.block = owned_block;
+        new_rec.block_was_modified = true;
+    }
+
     if (!nstime_is_zero(&fdata->shift_offset)) {
         if (new_rec.presence_flags & WTAP_HAS_TS) {
             nstime_add(&new_rec.ts, &fdata->shift_offset);
@@ -5208,8 +5223,10 @@ save_record(capture_file *cf, frame_data *fdata, wtap_rec *rec, void *argsp)
     if (!wtap_dump(args->pdh, &new_rec, &err, &err_info)) {
         report_cfile_write_failure(NULL, args->fname, err, err_info, fdata->num,
                 args->file_type);
+        wtap_block_unref(owned_block);
         return false;
     }
+    wtap_block_unref(owned_block);
 
     /* If we are saving (i.e., replacing the current file with the one we're
      * writing), then update the frame data to clear the shift offset.
@@ -5524,6 +5541,7 @@ cf_save_records(capture_file *cf, const char *fname, unsigned save_format,
     }                    how_to_save;
     save_callback_args_t callback_args;
     callback_args.export = false;
+    callback_args.export_tls_packet_state = false;
     bool needs_reload = false;
 
     /* XXX caller should avoid saving the file while a read is pending
@@ -5862,7 +5880,8 @@ fail:
 cf_write_status_t
 cf_export_specified_packets(capture_file *cf, const char *fname,
         packet_range_t *range, unsigned save_format,
-        wtap_compression_type compression_type)
+        wtap_compression_type compression_type,
+        bool export_tls_packet_state)
 {
     char                        *fname_new = NULL;
     int                          err;
@@ -5873,6 +5892,7 @@ cf_export_specified_packets(capture_file *cf, const char *fname,
     int                          encap;
 
     callback_args.export = true;
+    callback_args.export_tls_packet_state = export_tls_packet_state;
     packet_range_process_init(range);
 
     /* We're writing out specified packets from the specified capture
@@ -5888,6 +5908,17 @@ cf_export_specified_packets(capture_file *cf, const char *fname,
 
     /* Use the snaplen from cf (XXX - does wtap_dump_params_init handle that?) */
     params.snaplen = cf->snap;
+
+    if (export_tls_packet_state) {
+        if (save_format != (unsigned)wtap_pcapng_file_type_subtype()) {
+            report_failure("Exporting per-packet TLS decryption state requires pcapng output.");
+            wtap_dump_params_cleanup(&params);
+            return CF_WRITE_ERROR;
+        }
+        /* Strip TLSC; keep/synthesize TLSK. Do not stream source DSBs. */
+        params.dsbs_growing = NULL;
+        params.dsbs_initial = tls_packet_state_filter_dsbs_for_export(cf->provider.wth);
+    }
 
     if (file_exists(fname)) {
         /* We're overwriting an existing file; write out to a new file,

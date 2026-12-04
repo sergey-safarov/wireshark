@@ -629,6 +629,7 @@ set(DISSECTOR_PUBLIC_HEADERS
 	packet-thrift.h
 	packet-tls-utils.h
 	packet-tls-checkpoint.h
+	packet-tls-packet-state.h
 	packet-tls.h
 	packet-tn3270.h
 	packet-tn5250.h
@@ -2016,6 +2017,7 @@ set(DISSECTOR_SRC
 	${CMAKE_CURRENT_SOURCE_DIR}/packet-tivoconnect.c
 	${CMAKE_CURRENT_SOURCE_DIR}/packet-tls-utils.c
 	${CMAKE_CURRENT_SOURCE_DIR}/packet-tls-checkpoint.c
+	${CMAKE_CURRENT_SOURCE_DIR}/packet-tls-packet-state.c
 	${CMAKE_CURRENT_SOURCE_DIR}/packet-tls.c
 	${CMAKE_CURRENT_SOURCE_DIR}/packet-tn3270.c
 	${CMAKE_CURRENT_SOURCE_DIR}/packet-tn5250.c

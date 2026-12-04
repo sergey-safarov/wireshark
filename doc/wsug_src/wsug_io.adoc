@@ -791,6 +791,12 @@ This is similar to the “<<ChIOSaveAs,Save>>” dialog box, but it lets you sav
 This can be useful for trimming irrelevant or unwanted packets from a capture file.
 See <<ChIOPacketRangeSection,Packet Range>> for details on the range controls.
 
+When exporting a sparse subset of a mid-stream TLS capture, enable
+*Export per-packet TLS decryption state* (pcapng only). That omits TLSC
+checkpoint DSBs, keeps or synthesizes TLSK session keys, and attaches
+per-record sequence state on each packet so the export remains decryptable.
+See link:../tls-dsb-secrets.adoc[TLS Decryption Secrets Blocks (TLSK vs TLSC)].
+
 [#ChIOExportPacketDissectionsDialog]
 
 ==== The “Export Packet Dissections” Dialog Box
@@ -1099,6 +1105,8 @@ sidecar, or embed the same JSON in a pcapng Decryption Secrets Block with
 Use `tls.keylog_file` / `TLSK` together for connections that still handshake
 inside the slice. Field descriptions are in
 link:../tlsc-checkpoint.adoc[TLS Session Checkpoint].
+Compare TLSK and TLSC (and sparse TLSP export) in
+link:../tls-dsb-secrets.adoc[TLS Decryption Secrets Blocks (TLSK vs TLSC)].
 
 [#ChIOExportObjectsDialog]
 

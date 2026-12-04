@@ -286,7 +286,8 @@ cf_write_status_t cf_export_specified_packets(capture_file *cf,
                                               const char *fname,
                                               packet_range_t *range,
                                               unsigned save_format,
-                                              wtap_compression_type compression_type);
+                                              wtap_compression_type compression_type,
+                                              bool export_tls_packet_state);
 
 /**
  * Get a displayable name of the capture file.

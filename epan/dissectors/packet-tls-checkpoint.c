@@ -697,6 +697,8 @@ tls_checkpoint_try_apply(SslDecryptSession *ssl,
     }
     if (ok) {
         tls_checkpoint_apply_app_layer(ssl, conv, session);
+        /* Track used client_random so sparse export can synthesize TLSK. */
+        tls_save_crandom(ssl, mk_map);
     }
     return ok;
 }
