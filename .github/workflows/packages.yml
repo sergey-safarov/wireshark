@@ -96,6 +96,10 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Trust workspace for git
+        # Checkout and the container user differ; git-export-release.sh fails with
+        # "dubious ownership" unless the tree is marked safe.
+        run: git config --global --add safe.directory '*'
       - name: Install deps
         # --install-all includes --install-rpm-deps (rpm-build) and ninja.
         run: tools/os_setup/rpm-setup.sh --install-all -y
@@ -103,9 +107,6 @@ jobs:
         run: |
           # Match GitLab .build-rpm: let rpmbuild use available cores.
           echo "RPM_BUILD_NCPUS=$(( $(getconf _NPROCESSORS_ONLN) + 2 ))" >> "$GITHUB_ENV"
-          # Checkout runs as a different uid than the container user; git-export-release.sh
-          # needs this or dist fails with "dubious ownership".
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git config --global user.email "ci@github.actions"
           git config --global user.name "GitHub Actions"
           mkdir build
@@ -142,13 +143,14 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Trust workspace for git
+        # Same container checkout ownership issue as the Fedora job.
+        run: git config --global --add safe.directory '*'
       - name: Install deps
         # debian-setup.sh runs apt-get update and requires root (default in container).
         run: tools/os_setup/debian-setup.sh --install-all -y
       - name: Build debian pkg
         run: |
-          # Same container checkout ownership issue as the Fedora job.
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           ln --symbolic --no-dereference --force packaging/debian
           # Ignore changed symbols (on development / release branches).
           export DPKG_GENSYMBOLS_CHECK_LEVEL=0
