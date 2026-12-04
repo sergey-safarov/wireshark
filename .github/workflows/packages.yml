@@ -6,6 +6,9 @@
 # Fedora and Debian are not available as GitHub-hosted VMs; those jobs run in
 # containers on ubuntu-latest (fedora:45 / debian:stable).
 #
+# Fedora RPMs follow distro naming: wireshark (metapackage), wireshark-cli
+# (CLI/libs), and wireshark-qt (GUI). Install wireshark or wireshark-cli+qt.
+#
 # Artifacts are unsigned (no Authenticode / Apple notarization / GPG). Official
 # signed packages remain on GitLab CI.
 #
