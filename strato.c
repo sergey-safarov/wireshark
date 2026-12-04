@@ -2355,7 +2355,23 @@ process_packet_first_pass(capture_file *cf, epan_dissect_t *edt,
     }
 
     if (passed) {
+        bool disp_passed = true;
+
         frame_data_set_after_dissect(&fdlocal, &cum_bytes);
+
+        /*
+         * Record the display-filter result on the frame before it is
+         * stored. find_and_mark_frame_depended_upon skips frames with
+         * passed_dfilter set; without clearing rejects here, two-pass
+         * -Y/-w never includes depended-upon packets.
+         */
+        if (edt && cf->dfcode) {
+            elapsed_start = g_get_monotonic_time();
+            disp_passed = dfilter_apply_edt(cf->dfcode, edt);
+            fdlocal.passed_dfilter = disp_passed ? 1 : 0;
+            strato_elapsed.first_pass.dfilter_filter += g_get_monotonic_time() - elapsed_start;
+        }
+
         cf->provider.prev_cap = cf->provider.prev_dis = frame_data_sequence_add(cf->provider.frames, &fdlocal);
 
         /* If we're not doing dissection then there won't be any dependent frames.
@@ -2366,7 +2382,7 @@ process_packet_first_pass(capture_file *cf, epan_dissect_t *edt,
          */
         if (edt && cf->dfcode) {
             elapsed_start = g_get_monotonic_time();
-            if (dfilter_apply_edt(cf->dfcode, edt) && edt->pi.fd->dependent_frames) {
+            if (disp_passed && edt->pi.fd->dependent_frames) {
                 g_hash_table_foreach(edt->pi.fd->dependent_frames, find_and_mark_frame_depended_upon, cf->provider.frames);
             }
 

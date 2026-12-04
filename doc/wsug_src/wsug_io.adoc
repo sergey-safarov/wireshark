@@ -1246,6 +1246,16 @@ Remove ignored packets::
 Don't export or print ignored packets.
 See <<ChWorkIgnorePacketSection>>.
 
+Include depended upon packets::
+Also export or print packets that a selected/displayed packet depends on
+for correct reassembly or decryption display. This covers IP/UDP fragments
+and TCP multi-segment PDU fragments (for example a SIP request split across
+TCP segments) when those dependencies were registered during dissection.
+The checkbox remains optional; uncheck it to export only the packets that
+match the range selection. Per-packet TLS state (*Export per-packet TLS
+decryption state*) is separate and does not replace including TCP/SIP
+fragments—see link:../tls-dsb-secrets.adoc[TLS Decryption Secrets Blocks].
+
 [#ChIOPacketFormatSection]
 
 === The Packet Format Frame

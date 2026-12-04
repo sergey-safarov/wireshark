@@ -306,7 +306,20 @@ process_packet(capture_file *cf, epan_dissect_t *edt, int64_t offset,
     }
 
     if (passed) {
+        bool disp_passed = true;
+
         frame_data_set_after_dissect(&fdlocal, &cum_bytes);
+
+        /*
+         * Record the display-filter result before storing the frame so
+         * find_and_mark_frame_depended_upon can mark non-matching frames
+         * as depended-upon.
+         */
+        if (edt && cf->dfcode) {
+            disp_passed = dfilter_apply_edt(cf->dfcode, edt);
+            fdlocal.passed_dfilter = disp_passed ? 1 : 0;
+        }
+
         cf->provider.prev_cap = cf->provider.prev_dis = frame_data_sequence_add(cf->provider.frames, &fdlocal);
 
         /* If we're not doing dissection then there won't be any dependent frames.
@@ -316,7 +329,7 @@ process_packet(capture_file *cf, epan_dissect_t *edt, int64_t offset,
          * if a display filter was given and it matches this packet.
          */
         if (edt && cf->dfcode) {
-            if (dfilter_apply_edt(cf->dfcode, edt) && edt->pi.fd->dependent_frames) {
+            if (disp_passed && edt->pi.fd->dependent_frames) {
                 g_hash_table_foreach(edt->pi.fd->dependent_frames, find_and_mark_frame_depended_upon, cf->provider.frames);
             }
         }

@@ -68,6 +68,38 @@ class TestTsharkIO:
         check_io_4_packets(capture_file, result_file, cmd_tshark, cmd_capinfos, env=test_env)
 
 
+class TestTsharkTcpDependentExport:
+    '''TCP multi-segment PDU fragments are depended-upon of the completing frame.'''
+
+    def test_two_pass_includes_tcp_msp_fragments(self, cmd_tshark, cmd_capinfos,
+                                                 capture_file, result_file, test_env):
+        '''Two-pass -Y/-w includes prior TCP segment when only the completer matches.'''
+        out = result_file('sip-tcp-deps-on.pcapng')
+        subprocess.check_call((cmd_tshark,
+            '-2',
+            '-r', capture_file('sip-tcp-split-invite.pcapng.gz'),
+            '-Y', 'frame.number==2',
+            '-w', out,
+        ), env=test_env)
+        check_packet_count(cmd_capinfos, 2, out)
+        fields = subprocess.check_output((cmd_tshark,
+            '-r', out,
+            '-Tfields', '-eframe.number', '-esip.Method',
+        ), encoding='utf-8', env=test_env)
+        assert '2\tINVITE' in fields
+
+    def test_single_pass_omits_tcp_msp_fragments(self, cmd_tshark, cmd_capinfos,
+                                                 capture_file, result_file, test_env):
+        '''Single-pass -Y/-w does not pull depended-upon TCP segments (deps off).'''
+        out = result_file('sip-tcp-deps-off.pcapng')
+        subprocess.check_call((cmd_tshark,
+            '-r', capture_file('sip-tcp-split-invite.pcapng.gz'),
+            '-Y', 'frame.number==2',
+            '-w', out,
+        ), env=test_env)
+        check_packet_count(cmd_capinfos, 1, out)
+
+
 @pytest.mark.skipif(sys.byteorder != 'little', reason='Requires a little endian system')
 class TestRawsharkIO:
     def test_rawshark_io_stdin(self, cmd_rawshark, capture_file, result_file, io_baseline_str, test_env):

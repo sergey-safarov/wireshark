@@ -4159,6 +4159,28 @@ tcp_print_sequence_number_analysis(packet_info *pinfo, tvbuff_t *tvb, proto_tree
 
 }
 
+/*
+ * Register every frame that contributed to a reassembled TCP PDU as a
+ * dependent of the completing frame. Export Specified Packets uses this
+ * when "Include depended upon packets" is checked.
+ *
+ * Must run before process_tcp_payload: a throwing subdissector (e.g.
+ * malformed ISUP in a SIP body) otherwise skips print_tcp_fragment_tree
+ * and leaves dependent_frames empty.
+ */
+static void
+tcp_mark_reassembled_frames_as_dependents(fragment_head *ipfd_head, packet_info *pinfo)
+{
+    fragment_item *fd;
+
+    if (ipfd_head == NULL || pinfo == NULL || pinfo->fd == NULL) {
+        return;
+    }
+    for (fd = ipfd_head->next; fd != NULL; fd = fd->next) {
+        mark_frame_as_depended_upon(pinfo->fd, fd->frame);
+    }
+}
+
 static void
 print_tcp_fragment_tree(fragment_head *ipfd_head, proto_tree *tree, proto_tree *tcp_tree, packet_info *pinfo, tvbuff_t *next_tvb)
 {
@@ -5210,6 +5232,9 @@ again:
 
             /* indicate that this is reassembled data */
             tcpinfo->is_reassembled = true;
+
+            /* Mark before handoff so dependents survive throwing dissectors. */
+            tcp_mark_reassembled_frames_as_dependents(ipfd_head, pinfo);
 
             /* call subdissector */
             process_tcp_payload(next_tvb, 0, pinfo, tree, tcp_tree, sport,
@@ -9585,6 +9610,11 @@ dissect_tcp(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, void* data _U_)
                      * but make sure we don't offer desegmentation any more
                      */
                     pinfo->can_desegment = 0;
+
+                    /* Marks already set by print_tcp_fragment_tree; keep an
+                     * explicit mark so dependents exist if tree display is
+                     * skipped in a future change. */
+                    tcp_mark_reassembled_frames_as_dependents(ipfd_head, pinfo);
 
                     process_tcp_payload(next_tvb, 0, pinfo, tree, tcp_tree, tcph->th_sport, tcph->th_dport, tcph->th_seq,
                                         nxtseq, false, tcpd, &tcpinfo);
