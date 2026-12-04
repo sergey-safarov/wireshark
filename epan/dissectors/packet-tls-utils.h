@@ -813,6 +813,22 @@ ssl_common_cleanup(ssl_master_key_map_t *master_key_map, FILE **ssl_keylog_file,
 WS_DLL_PUBLIC ssl_master_key_map_t *
 tls_get_master_key_map(bool load_secrets);
 
+/**
+ * TLS 1.2 PRF (RFC 5246) using libgcrypt digest @p md.
+ * Concatenates usage || rnd1 || rnd2 as the seed.
+ */
+WS_DLL_PUBLIC bool
+ssl_tls12_prf(int md, StringInfo *secret, const char *usage,
+              StringInfo *rnd1, StringInfo *rnd2, StringInfo *out, unsigned out_len);
+
+/**
+ * Look up a TLS master secret by Client Random from the shared key map
+ * (tls.keylog_file and/or pcapng TLS DSB).
+ * @return pointer into the map (do not free), or NULL if missing.
+ */
+WS_DLL_PUBLIC StringInfo *
+ssl_get_master_key_by_client_random(const uint8_t *client_random, unsigned client_random_len);
+
 /* Process lines from the TLS key log and populate the secrets map. */
 extern void
 tls_keylog_process_lines(const ssl_master_key_map_t *mk_map, const uint8_t *data, unsigned len);

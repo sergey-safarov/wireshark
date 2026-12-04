@@ -22,9 +22,12 @@ dtls_increment_stream_count(void);
 
 /* Shared with packet-tls-utils.c */
 
+struct _SslDecryptSession;
+
 int
 dtls_dissect_hnd_hello_ext_use_srtp(packet_info *pinfo, tvbuff_t *tvb,
                                     proto_tree *tree, uint32_t offset,
-                                    uint32_t ext_len, bool is_server);
+                                    uint32_t ext_len, bool is_server,
+                                    struct _SslDecryptSession *ssl);
 
 #endif  /* __PACKET_DTLS_H__ */

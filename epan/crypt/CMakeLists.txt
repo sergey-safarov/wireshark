@@ -17,6 +17,7 @@ set(CRYPT_HEADER_FILES
 	dot11decrypt_util.h
 	dot11decrypt_ws.h
 	kasumi.h
+	srtpdecrypt.h
 	wep-wpadefs.h
 )
 
@@ -25,6 +26,7 @@ set(CRYPT_FILES
 	dot11decrypt_tkip.c
 	dot11decrypt_util.c
 	dot11decrypt_ws.c
+	srtpdecrypt.c
 	${CUSTOM_CRYPT_SRC}
 )
 

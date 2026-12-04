@@ -3408,9 +3408,9 @@ free_sha:
     return success;
 }
 
-static bool
-tls12_prf(int md, StringInfo* secret, const char* usage,
-          StringInfo* rnd1, StringInfo* rnd2, StringInfo* out, unsigned out_len)
+bool
+ssl_tls12_prf(int md, StringInfo* secret, const char* usage,
+              StringInfo* rnd1, StringInfo* rnd2, StringInfo* out, unsigned out_len)
 {
     StringInfo label_seed;
     int success;
@@ -3427,7 +3427,7 @@ tls12_prf(int md, StringInfo* secret, const char* usage,
     if (rnd2_len > 0)
         memcpy(label_seed.data+usage_len+rnd1->data_len, rnd2->data, rnd2->data_len);
 
-    ssl_debug_printf("tls12_prf: tls_hash(hash_alg %s secret_len %d seed_len %d )\n", gcry_md_algo_name(md), secret->data_len, label_seed.data_len);
+    ssl_debug_printf("%s: tls_hash(hash_alg %s secret_len %d seed_len %d )\n", G_STRFUNC, gcry_md_algo_name(md), secret->data_len, label_seed.data_len);
     success = tls_hash(secret, &label_seed, md, out, out_len);
     g_free(label_seed.data);
     if(success != -1){
@@ -3435,6 +3435,13 @@ tls12_prf(int md, StringInfo* secret, const char* usage,
         return true;
     }
     return false;
+}
+
+static bool
+tls12_prf(int md, StringInfo* secret, const char* usage,
+          StringInfo* rnd1, StringInfo* rnd2, StringInfo* out, unsigned out_len)
+{
+    return ssl_tls12_prf(md, secret, usage, rnd1, rnd2, out, out_len);
 }
 
 static bool
@@ -5843,6 +5850,27 @@ ssl_save_master_key(const char *label, GHashTable *ht, StringInfo *key,
     ssl_debug_printf("%s inserted (pre-)master secret for %s\n", G_STRFUNC, label);
     ssl_print_string("stored key", ht_key);
     ssl_print_string("stored (pre-)master secret", master_secret);
+}
+
+StringInfo *
+ssl_get_master_key_by_client_random(const uint8_t *client_random, unsigned client_random_len)
+{
+    ssl_master_key_map_t *mk_map;
+    StringInfo key;
+    /* ssl_hash() requires suitable alignment of key.data. */
+    uint64_t aligned_storage[(32 + sizeof(uint64_t) - 1) / sizeof(uint64_t)];
+    uint8_t *aligned;
+
+    if (!client_random || client_random_len == 0 || client_random_len > 32) {
+        return NULL;
+    }
+
+    mk_map = tls_get_master_key_map(true);
+    aligned = (uint8_t *)aligned_storage;
+    memcpy(aligned, client_random, client_random_len);
+    key.data = aligned;
+    key.data_len = client_random_len;
+    return (StringInfo *)g_hash_table_lookup(mk_map->crandom, &key);
 }
 
 /** restore a (pre-)master secret given some key in the cache */
@@ -11232,9 +11260,9 @@ ssl_dissect_hnd_extension(ssl_common_dissect_t *hf, tvbuff_t *tvb, proto_tree *t
         case SSL_HND_HELLO_EXT_USE_SRTP:
             if (is_dtls) {
                 if (hnd_type == SSL_HND_CLIENT_HELLO) {
-                    offset = dtls_dissect_hnd_hello_ext_use_srtp(pinfo, tvb, ext_tree, offset, next_offset, false);
+                    offset = dtls_dissect_hnd_hello_ext_use_srtp(pinfo, tvb, ext_tree, offset, next_offset, false, ssl);
                 } else if (hnd_type == SSL_HND_SERVER_HELLO) {
-                    offset = dtls_dissect_hnd_hello_ext_use_srtp(pinfo, tvb, ext_tree, offset, next_offset, true);
+                    offset = dtls_dissect_hnd_hello_ext_use_srtp(pinfo, tvb, ext_tree, offset, next_offset, true, ssl);
                 }
             } else {
                 // XXX expert info: This extension MUST only be used with DTLS, and not with TLS.
@@ -12204,7 +12232,13 @@ ssl_common_register_options(module_t *module, ssl_common_options_t *options, boo
              "<MS> = The Master-Secret (MS)\n"
              "<CRAND> = The Client's random number from the ClientHello message\n"
              "\n"
-             "(All fields are in hex notation)",
+             "(All fields are in hex notation)\n"
+             "\n"
+             "The same CLIENT_RANDOM lines also enable DTLS-SRTP decryption\n"
+             "(EXTRACTOR-dtls_srtp). Point this preference at a media-*.srtp.keys\n"
+             "sidecar or merged keys.log, or embed secrets in a pcapng file with:\n"
+             "  editcap --inject-secrets tls,<keys> in.pcap out.pcapng\n"
+             "After decryption, Telephony → RTP → Play Streams can play clear audio.",
              &(options->keylog_filename), false);
 }
 

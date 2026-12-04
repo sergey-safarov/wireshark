@@ -77,33 +77,33 @@ struct _rtp_info {
 #define SRTP_AUTH_ALG_GMAC		2	/* RFC 7714 */
 
 
-#if 0	/* these are only needed once the dissector include the crypto functions to decrypt and/or authenticate */
-struct srtp_key_info
-{
-    uint8_t		*master_key;			/* pointer to an wmem_file_scope'ed master key */
-    uint8_t		*master_salt;			/* pointer to an wmem_file_scope'ed salt for this master key - NULL if no salt */
-    uint8_t		key_generation_rate;	/* encoded as the power of 2, 0..24, or 255 (=zero rate) */
-                                        /* Either the MKI value is used (in which case from=to=0), or the <from,to> values are used (and MKI=0) */
-    uint32_t		from_roc;				/* 32 MSBs of a 48 bit value - frame from which this key is valid (roll-over counter part) */
-    uint16_t		from_seq;				/* 16 LSBs of a 48 bit value - frame from which this key is valid (sequence number part) */
-    uint32_t		to_roc;					/* 32 MSBs of a 48 bit value - frame to which this key is valid (roll-over counter part) */
-    uint16_t		to_seq;					/* 16 LSBs of a 48 bit value - frame to which this key is valid (sequence number part) */
-    uint32_t		mki;					/* the MKI value associated with this key */
-};
-#endif
+/* Forward-declared; defined in epan/crypt/srtpdecrypt.h */
+typedef struct srtpdecrypt_ctx srtpdecrypt_ctx_t;
 
 struct srtp_info
 {
-    unsigned   encryption_algorithm;	/* at present only NULL vs non-NULL matter */
-    unsigned   auth_algorithm;			/* at present only NULL vs non-NULL matter */
+    unsigned   encryption_algorithm;	/* SRTP_ENC_ALG_* */
+    unsigned   auth_algorithm;			/* SRTP_AUTH_ALG_* */
     unsigned   mki_len;					/* number of octets used for the MKI in the RTP payload */
     unsigned   auth_tag_len;			/* number of octets used for the Auth Tag in the RTP payload */
-#if 0	/* these are only needed once the dissector include the crypto functions to decrypt and/or authenticate */
-    struct srtp_key_info **master_keys; /* an array of pointers to master keys and their info, the array and each key struct being wmem_file_scope'ed  */
-    void       *enc_alg_info,			/* algorithm-dependent info struct - may be void for default alg with default params */
-    void       *auth_alg_info			/* algorithm-dependent info struct - void for default alg with default params */
-#endif
+    uint16_t   protection_profile;		/* IANA DTLS-SRTP protection profile id */
+
+    /* DTLS Hello randoms for lazy EXTRACTOR-dtls_srtp key derivation (file scope). */
+    uint8_t   *client_random;			/* 32 bytes or NULL */
+    uint8_t   *server_random;			/* 32 bytes or NULL */
+
+    bool       keys_derived;
+    /* DTLS client->server and server->client SRTP contexts (file scope). */
+    srtpdecrypt_ctx_t *client_ctx;
+    srtpdecrypt_ctx_t *server_ctx;
 };
+
+/**
+ * Derive SRTP session keys from DTLS Hello randoms + TLS master-key map
+ * (tls.keylog_file / pcapng TLS DSB). Safe to call repeatedly.
+ */
+WS_DLL_PUBLIC bool
+srtp_generate_and_install_keys(struct srtp_info *srtp_info);
 
 /* an opaque object holding the hash table - use accessor functions to create/destroy/find */
 typedef struct _rtp_dyn_payload_t rtp_dyn_payload_t;

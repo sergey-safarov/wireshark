@@ -2471,7 +2471,8 @@ dissect_dtls_hnd_hello_verify_request(ssl_common_dissect_t *hf, tvbuff_t *tvb,
 int
 dtls_dissect_hnd_hello_ext_use_srtp(packet_info *pinfo, tvbuff_t *tvb,
                                     proto_tree *tree, uint32_t offset,
-                                    uint32_t ext_len, bool is_server)
+                                    uint32_t ext_len, bool is_server,
+                                    SslDecryptSession *ssl)
 {
   /* From https://tools.ietf.org/html/rfc5764#section-4.1.1
    *
@@ -2557,12 +2558,12 @@ dtls_dissect_hnd_hello_ext_use_srtp(packet_info *pinfo, tvbuff_t *tvb,
       srtp_info->auth_tag_len = 4;
       break;
     case SRTP_AEAD_AES_128_GCM:
-      srtp_info->encryption_algorithm = SRTP_ENC_ALG_AES_CM;
+      srtp_info->encryption_algorithm = SRTP_ENC_ALG_AES_GCM;
       srtp_info->auth_algorithm = SRTP_AUTH_ALG_GMAC;
       srtp_info->auth_tag_len = 16;
       break;
     case SRTP_AEAD_AES_256_GCM:
-      srtp_info->encryption_algorithm = SRTP_ENC_ALG_AES_CM;
+      srtp_info->encryption_algorithm = SRTP_ENC_ALG_AES_GCM;
       srtp_info->auth_algorithm = SRTP_AUTH_ALG_GMAC;
       srtp_info->auth_tag_len = 16;
       break;
@@ -2572,16 +2573,19 @@ dtls_dissect_hnd_hello_ext_use_srtp(packet_info *pinfo, tvbuff_t *tvb,
       srtp_info->auth_tag_len = 10;
     }
     srtp_info->mki_len = mki_length;
+    srtp_info->protection_profile = (uint16_t)profile;
+    if (ssl && ssl->client_random.data_len == 32 && ssl->server_random.data_len == 32) {
+      srtp_info->client_random = (uint8_t *)wmem_memdup(wmem_file_scope(),
+                                                       ssl->client_random.data, 32);
+      srtp_info->server_random = (uint8_t *)wmem_memdup(wmem_file_scope(),
+                                                       ssl->server_random.data, 32);
+    }
     /* RFC 5764: It is RECOMMENDED that symmetric RTP be used with DTLS-SRTP.
      * RTP and RTCP traffic MAY be multiplexed on a single UDP port. (RFC 5761)
      *
      * XXX: This creates a new RTP conversation. What it _should_ do is update
      * a RTP conversation initiated by SDP in a previous frame with the
      * srtp_info. Assuming we got the SDP and decrypted it if over TLS, etc.
-     * However, since we don't actually decrypt SRT[C]P yet, the information
-     * carried in the SDP about payload and media types isn't that useful.
-     * (Being able to have the stream refer back to both the DTLS-SRTP and
-     * SDP setup frame might be useful, though.)
      */
     srtp_add_address(pinfo, PT_UDP, &pinfo->net_src, pinfo->srcport, pinfo->destport, "DTLS-SRTP", pinfo->num, RTP_MEDIA_AUDIO, NULL, srtp_info, NULL);
     srtp_add_address(pinfo, PT_UDP, &pinfo->net_dst, pinfo->destport, pinfo->srcport, "DTLS-SRTP", pinfo->num, RTP_MEDIA_AUDIO, NULL, srtp_info, NULL);

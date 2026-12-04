@@ -54,12 +54,15 @@
 #include <epan/proto_data.h>
 #include <epan/decode_as.h>
 #include <epan/tfs.h>
+#include <epan/crypt/srtpdecrypt.h>
 #include <wsutil/array.h>
+#include <wsutil/wsgcrypt.h>
 
 #include "packet-rtp.h"
 #include "packet-rtcp.h"
 #include "packet-tcp.h"
 #include "packet-rtp_pt.h"
+#include "packet-tls-utils.h"
 
 #include <epan/tap.h>
 #include <epan/prefs.h>
@@ -250,6 +253,7 @@ static int hf_srtp_encrypted_payload;
 /* static int hf_srtp_null_encrypted_payload; */
 static int hf_srtp_mki;
 static int hf_srtp_auth_tag;
+static int hf_srtp_decrypted_payload;
 
 /* PacketCable CCC header fields */
 static int proto_pkt_ccc;
@@ -263,6 +267,7 @@ static expert_field ei_rtp_fragment_unfinished;
 static expert_field ei_rtp_padding_missing;
 static expert_field ei_rtp_padding_bogus;
 static expert_field ei_rtp_rfc2198_nested;
+static expert_field ei_srtp_decrypt_failed;
 
 /* RFC 5285 Header extensions */
 static int hf_rtp_ext_rfc5285_id;
@@ -1475,6 +1480,105 @@ dissect_rtp_heur(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, void* data
     return true;
 }
 
+/**
+ * Derive DTLS-SRTP session keys via EXTRACTOR-dtls_srtp (RFC 5764)
+ * using CLIENT_RANDOM secrets from tls.keylog_file / pcapng TLS DSB.
+ */
+bool
+srtp_generate_and_install_keys(struct srtp_info *srtp_info)
+{
+    StringInfo *master;
+    StringInfo secret, cr, sr, out;
+    unsigned key_len = SRTPDECRYPT_AES_CM_128_KEY_LEN;
+    unsigned salt_len = SRTPDECRYPT_AES_CM_SALT_LEN;
+    unsigned material_len;
+    uint8_t *block;
+    int md;
+
+    if (!srtp_info || srtp_info->keys_derived) {
+        return srtp_info && srtp_info->keys_derived;
+    }
+    if (!srtp_info->client_random || !srtp_info->server_random) {
+        return false;
+    }
+    /* Only AES-CM HMAC-SHA1 profiles are implemented. */
+    if (srtp_info->encryption_algorithm != SRTP_ENC_ALG_AES_CM &&
+        srtp_info->encryption_algorithm != SRTP_ENC_ALG_NULL) {
+        return false;
+    }
+
+    master = ssl_get_master_key_by_client_random(srtp_info->client_random, 32);
+    if (!master || master->data_len == 0) {
+        return false;
+    }
+
+    material_len = 2 * (key_len + salt_len);
+    block = (uint8_t *)g_malloc(material_len);
+    out.data = block;
+    out.data_len = material_len;
+
+    secret.data = master->data;
+    secret.data_len = master->data_len;
+    cr.data = srtp_info->client_random;
+    cr.data_len = 32;
+    sr.data = srtp_info->server_random;
+    sr.data_len = 32;
+
+    /* AES-256-GCM uses SHA-384; AES-CM / AES-128-GCM use SHA-256. */
+    md = (srtp_info->protection_profile == 0x0008) ? GCRY_MD_SHA384 : GCRY_MD_SHA256;
+    if (!ssl_tls12_prf(md, &secret, "EXTRACTOR-dtls_srtp", &cr, &sr, &out, material_len)) {
+        g_free(block);
+        return false;
+    }
+
+    /* Key block: client_key | server_key | client_salt | server_salt */
+    srtp_info->client_ctx = srtpdecrypt_ctx_new(
+        block, key_len,
+        block + 2 * key_len, salt_len,
+        srtp_info->auth_tag_len, wmem_file_scope());
+    srtp_info->server_ctx = srtpdecrypt_ctx_new(
+        block + key_len, key_len,
+        block + 2 * key_len + salt_len, salt_len,
+        srtp_info->auth_tag_len, wmem_file_scope());
+    g_free(block);
+
+    if (!srtp_info->client_ctx || !srtp_info->server_ctx) {
+        srtp_info->client_ctx = NULL;
+        srtp_info->server_ctx = NULL;
+        return false;
+    }
+    srtp_info->keys_derived = true;
+    return true;
+}
+
+static bool
+srtp_decrypt_full_packet(struct srtp_info *srtp_info,
+                         const uint8_t *pkt, unsigned pkt_len,
+                         uint8_t **out, unsigned *out_len,
+                         wmem_allocator_t *scope)
+{
+    if (!srtp_generate_and_install_keys(srtp_info)) {
+        return false;
+    }
+    if (srtp_info->encryption_algorithm == SRTP_ENC_ALG_NULL) {
+        /* Authenticated but not encrypted: strip trailer only. */
+        unsigned trailer = srtp_info->mki_len + srtp_info->auth_tag_len;
+        if (pkt_len <= trailer) {
+            return false;
+        }
+        *out_len = pkt_len - trailer;
+        *out = (uint8_t *)wmem_memdup(scope, pkt, *out_len);
+        return true;
+    }
+    /* Try both DTLS directions (ICE / role confusion). */
+    if (srtpdecrypt_decrypt_rtp(srtp_info->client_ctx, pkt, pkt_len,
+                                srtp_info->mki_len, out, out_len, scope)) {
+        return true;
+    }
+    return srtpdecrypt_decrypt_rtp(srtp_info->server_ctx, pkt, pkt_len,
+                                   srtp_info->mki_len, out, out_len, scope);
+}
+
 /*
  * Process the payload of the RTP packet, hand it to the subdissector
  */
@@ -1491,19 +1595,80 @@ process_rtp_payload(tvbuff_t *newtvb, packet_info *pinfo, proto_tree *tree,
 
     payload_len = tvb_captured_length_remaining(newtvb, offset);
 
-    /* first check if this is added as an SRTP stream - if so, don't try to dissector the payload data for now */
+    /* first check if this is added as an SRTP stream */
     p_packet_data = (struct _rtp_packet_info *)p_get_proto_data(wmem_file_scope(), pinfo, proto_rtp, RTP_CONVERSATION_PROTO_DATA);
     if (p_packet_data && p_packet_data->srtp_info) {
         srtp_info = p_packet_data->srtp_info;
         payload_len -= srtp_info->mki_len + srtp_info->auth_tag_len;
-#if 0
-#error Currently the srtp_info structure contains no cipher data, see packet-sdp.c adding dummy_srtp_info structure
-        if (p_conv_data->srtp_info->encryption_algorithm == SRTP_ENC_ALG_NULL) {
-            if (rtp_tree)
-                proto_tree_add_item(rtp_tree, hf_srtp_null_encrypted_payload, newtvb, offset, payload_len, ENC_NA);
+
+        if (rtp_info && rtp_info->info_data && rtp_info->info_all_data_present &&
+            payload_len >= 0) {
+            uint8_t *clear = NULL;
+            unsigned clear_len = 0;
+
+            if (srtp_decrypt_full_packet(srtp_info, rtp_info->info_data,
+                                         rtp_info->info_data_len,
+                                         &clear, &clear_len, pinfo->pool)) {
+                tvbuff_t *clear_tvb;
+                unsigned clear_payload_len;
+                unsigned hdr_len = rtp_info->info_payload_offset;
+
+                if (clear_len >= hdr_len) {
+                    clear_payload_len = clear_len - hdr_len;
+                    clear_tvb = tvb_new_child_real_data(newtvb, clear + hdr_len,
+                                                       clear_payload_len,
+                                                       clear_payload_len);
+                    add_new_data_source(pinfo, clear_tvb, "Decrypted SRTP");
+
+                    if (rtp_tree) {
+                        proto_tree_add_item(rtp_tree, hf_srtp_decrypted_payload,
+                                            clear_tvb, 0, clear_payload_len, ENC_NA);
+                    }
+                    if (srtp_info->mki_len) {
+                        proto_tree_add_item(rtp_tree, hf_srtp_mki, newtvb,
+                                            payload_len, srtp_info->mki_len, ENC_NA);
+                    }
+                    if (srtp_info->auth_tag_len) {
+                        proto_tree_add_item(rtp_tree, hf_srtp_auth_tag, newtvb,
+                                            payload_len + srtp_info->mki_len,
+                                            srtp_info->auth_tag_len, ENC_NA);
+                    }
+
+                    /* Point the RTP tap at the cleartext packet for playback. */
+                    rtp_info->info_data = clear;
+                    rtp_info->info_data_len = clear_len;
+                    rtp_info->info_payload_len = clear_payload_len;
+                    rtp_info->info_is_srtp = false;
+
+                    /* Continue with normal payload dissection on cleartext. */
+                    rtp_data = rtp_tree ? proto_tree_add_item(rtp_tree, hf_rtp_data, clear_tvb, 0, -1, ENC_NA) : NULL;
+                    if (p_packet_data && payload_type >= PT_UNDF_96 && payload_type <= PT_UNDF_127) {
+                        if (p_packet_data->rtp_dyn_payload) {
+                            const char *payload_type_str = rtp_dyn_payload_get_name(p_packet_data->rtp_dyn_payload, payload_type);
+                            if (payload_type_str) {
+                                int len;
+                                len = dissector_try_string_with_data(rtp_dyn_pt_dissector_table,
+                                    payload_type_str, clear_tvb, pinfo, tree, true, rtp_info);
+                                if (len > 0 && rtp_data)
+                                    proto_item_set_hidden(rtp_data);
+                                return;
+                            }
+                        }
+                    }
+                    if (dissector_try_uint_with_data(rtp_pt_dissector_table, payload_type, clear_tvb, pinfo, tree, true, rtp_info)) {
+                        if (rtp_data)
+                            proto_item_set_hidden(rtp_data);
+                    }
+                    return;
+                }
+            } else if (rtp_tree) {
+                proto_item *ti_parent = proto_tree_get_parent(rtp_tree);
+                if (ti_parent) {
+                    expert_add_info(pinfo, ti_parent, &ei_srtp_decrypt_failed);
+                }
+            }
         }
-        else
-#endif
+
         {
             if (rtp_tree)
                 proto_tree_add_item(rtp_tree, hf_srtp_encrypted_payload, newtvb, offset, payload_len, ENC_NA);
@@ -1517,7 +1682,6 @@ process_rtp_payload(tvbuff_t *newtvb, packet_info *pinfo, proto_tree *tree,
 
         if (srtp_info->auth_tag_len) {
             proto_tree_add_item(rtp_tree, hf_srtp_auth_tag, newtvb, offset, srtp_info->auth_tag_len, ENC_NA);
-            /*offset += srtp_info->auth_tag_len;*/
         }
         return;
 
@@ -3593,6 +3757,11 @@ proto_register_rtp(void)
           FT_BYTES, BASE_NONE, NULL, 0x0,
           NULL, HFILL }
         },
+        {&hf_srtp_decrypted_payload,
+         {"SRTP Decrypted Payload", "srtp.decrypted_payload",
+          FT_BYTES, BASE_NONE, NULL, 0x0,
+          NULL, HFILL }
+        },
 #if 0
         {&hf_srtp_null_encrypted_payload,
          {"SRTP Payload with NULL encryption", "srtp.null_enc_payload",
@@ -3631,6 +3800,7 @@ proto_register_rtp(void)
         { &ei_rtp_padding_missing, { "rtp.padding_missing", PI_UNDECODED, PI_WARN, "Frame has padding, but not all the frame data was captured", EXPFILL }},
         { &ei_rtp_rfc2198_nested, { "rtp.rfc2198_nested", PI_PROTOCOL, PI_WARN, "RFC 2198 data nested inside RFC 2198 data", EXPFILL }},
         { &ei_rtp_padding_bogus, { "rtp.padding_bogus", PI_PROTOCOL, PI_WARN, "Frame has padding length value greater than payload length", EXPFILL }},
+        { &ei_srtp_decrypt_failed, { "srtp.decrypt_failed", PI_DECRYPTION, PI_WARN, "SRTP decryption failed", EXPFILL }},
     };
 
     /* Decode As handling */

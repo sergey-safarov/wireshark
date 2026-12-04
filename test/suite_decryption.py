@@ -388,6 +388,44 @@ class TestDecryptDTLS:
             ), encoding='utf-8', env=test_env)
         assert grep_output(stdout, 'UDT')
 
+    def test_dtls_srtp_aes_cm_keylog(self, cmd_tshark, capture_file, test_env):
+        '''DTLS-SRTP AES-CM HMAC-SHA1-80 via tls.keylog_file (media-*.srtp.keys).'''
+        key_file = capture_file('dtls-srtp-aes-cm-80.keys')
+        stdout = subprocess.check_output((cmd_tshark,
+                '-r', capture_file('dtls-srtp-aes-cm-80.pcap.gz'),
+                '-o', 'tls.keylog_file:{}'.format(key_file),
+                '-Y', 'srtp.decrypted_payload && rtp.p_type==0',
+                '-T', 'fields',
+                '-e', 'rtp.ssrc',
+                '-e', 'rtp.p_type',
+                '-e', 'srtp.decrypted_payload',
+            ), encoding='utf-8', env=test_env)
+        lines = [l for l in stdout.splitlines() if l.strip()]
+        assert len(lines) >= 100
+        # PCMU payloads are 160 bytes after SRTP decrypt.
+        for line in lines[:5]:
+            parts = line.split('\t')
+            assert parts[1] == '0'
+            payload_hex = parts[2].replace(':', '')
+            assert len(payload_hex) == 320
+
+    def test_dtls_srtp_aes_cm_dsb(self, cmd_tshark, capture_file, test_env):
+        '''DTLS-SRTP AES-CM via CLIENT_RANDOM secrets embedded in a pcapng DSB.'''
+        stdout = subprocess.check_output((cmd_tshark,
+                '-r', capture_file('dtls-srtp-aes-cm-80-dsb.pcapng.gz'),
+                '-Y', 'srtp.decrypted_payload && rtp.p_type==0',
+                '-T', 'fields',
+                '-e', 'rtp.p_type',
+                '-e', 'srtp.decrypted_payload',
+            ), encoding='utf-8', env=test_env)
+        lines = [l for l in stdout.splitlines() if l.strip()]
+        assert len(lines) >= 100
+        for line in lines[:5]:
+            parts = line.split('\t')
+            assert parts[0] == '0'
+            payload_hex = parts[1].replace(':', '')
+            assert len(payload_hex) == 320
+
 
 class TestDecryptTLS:
     def test_tls_rsa(self, cmd_tshark, capture_file, features, test_env):

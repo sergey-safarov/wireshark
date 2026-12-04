@@ -1083,6 +1083,14 @@ image::images/ws-tls-session-keys.png[{screenshot-attrs}]
 
 . Press the btn:[Save] button to complete the export file procedure.
 
+The same NSS-style `CLIENT_RANDOM` key log lines also unlock DTLS-SRTP media
+(RFC 5764 `EXTRACTOR-dtls_srtp`). Point the TLS
+_(Pre)-Master-Secret log filename_ preference at a `media-*.srtp.keys` sidecar
+(or a merged `keys.log`), or embed the secrets in a pcapng capture with
+`editcap --inject-secrets tls,<keys> in.pcap out.pcapng`.
+Once SRTP payloads decrypt to clear RTP, use
+menu:Telephony[RTP,RTP Player] / btn:[Play Streams] to listen to the call.
+
 [#ChIOExportObjectsDialog]
 
 ==== The “Export Objects” Dialog Box

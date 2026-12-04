@@ -76,6 +76,7 @@
 #include "packet-rtcp.h"
 #include "packet-rtp.h"
 #include "packet-gsm_a_common.h"
+#include <epan/crypt/srtpdecrypt.h>
 
 void proto_register_rtcp(void);
 void proto_reg_handoff_rtcp(void);
@@ -4738,6 +4739,39 @@ dissect_rtcp_common( tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, void* 
                 /* just flag it for now - the first SR or RR header and SSRC are unencrypted */
                 if (e_bit)
                     srtcp_encrypted = true;
+            }
+
+            /* Attempt DTLS-SRTP decrypt when keys are available. */
+            if (srtcp_encrypted &&
+                srtp_generate_and_install_keys(srtcp_info) &&
+                tvb_captured_length(tvb) == tvb_reported_length(tvb)) {
+                uint8_t *clear = NULL;
+                unsigned clear_len = 0;
+                const uint8_t *pkt = tvb_get_ptr(tvb, 0, -1);
+                unsigned pkt_len = tvb_captured_length(tvb);
+                bool ok = false;
+
+                if (srtcp_info->client_ctx &&
+                    srtpdecrypt_decrypt_rtcp(srtcp_info->client_ctx, pkt, pkt_len,
+                                             srtcp_info->mki_len, &clear, &clear_len,
+                                             pinfo->pool)) {
+                    ok = true;
+                } else if (srtcp_info->server_ctx &&
+                           srtpdecrypt_decrypt_rtcp(srtcp_info->server_ctx, pkt, pkt_len,
+                                                    srtcp_info->mki_len, &clear, &clear_len,
+                                                    pinfo->pool)) {
+                    ok = true;
+                }
+                if (ok && clear && clear_len > 0) {
+                    tvbuff_t *clear_tvb = tvb_new_child_real_data(tvb, clear, clear_len, clear_len);
+                    add_new_data_source(pinfo, clear_tvb, "Decrypted SRTCP");
+                    tvb = clear_tvb;
+                    offset = 0;
+                    srtcp_encrypted = false;
+                    srtcp_now_encrypted = false;
+                    /* Keep showing SRTCP trailer fields from the original later;
+                     * body is now cleartext compound RTCP. */
+                }
             }
         }
     } else if (is_srtp) {
