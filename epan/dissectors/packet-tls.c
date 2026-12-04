@@ -744,7 +744,7 @@ dissect_ssl(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, void *data)
     if (!pinfo->fd->visited) {
         ssl_load_keyfile(ssl_options.keylog_filename, &ssl_keylog_file,
                          &ssl_master_key_map);
-        tls_checkpoint_try_apply(ssl_session,
+        tls_checkpoint_try_apply(ssl_session, conversation,
                                  &pinfo->src, pinfo->srcport,
                                  &pinfo->dst, pinfo->destport,
                                  &ssl_master_key_map);

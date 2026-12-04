@@ -36,6 +36,7 @@
 
 #include "packet-tls-checkpoint.h"
 #include "packet-tls-utils.h"
+#include "packet-websocket.h"
 
 #define TLS_CHECKPOINT_FORMAT "pcap-sip-tls-checkpoint/v1"
 
@@ -62,6 +63,10 @@ typedef struct {
     /* NSS keylog lines reconstructed as "{LABEL} {client_random} {secret}\n" */
     char    *keylog_blob;
     size_t   keylog_blob_len;
+    /* Optional app-layer handoff (NULL when key absent → TLS decrypt only). */
+    char    *encapsulation;
+    char    *app_protocol;
+    char    *websocket_extensions;
 } tls_checkpoint_session_t;
 
 /* File-scoped list of checkpoint sessions (matched by address equality). */
@@ -268,6 +273,22 @@ tls_checkpoint_parse_session(char *buf, jsmntok_t *sess_tok,
         tls_keylog_process_lines(mk_map,
                                  (const uint8_t *)session->keylog_blob,
                                  (unsigned)session->keylog_blob_len);
+    }
+
+    /* Optional app-layer handoff fields (absent → TLS decrypt only). */
+    {
+        const char *enc = json_get_string(buf, sess_tok, "encapsulation");
+        const char *app = json_get_string(buf, sess_tok, "app_protocol");
+        const char *ext = json_get_string(buf, sess_tok, "websocket_extensions");
+        if (enc) {
+            session->encapsulation = wmem_strdup(wmem_file_scope(), enc);
+        }
+        if (app) {
+            session->app_protocol = wmem_strdup(wmem_file_scope(), app);
+        }
+        if (ext) {
+            session->websocket_extensions = wmem_strdup(wmem_file_scope(), ext);
+        }
     }
 
     if (!tls_checkpoint_sessions) {
@@ -578,13 +599,79 @@ tls_checkpoint_bootstrap_tls12(SslDecryptSession *ssl,
     return true;
 }
 
+static void
+tls_checkpoint_apply_app_layer(SslDecryptSession *ssl,
+                               conversation_t *conv,
+                               tls_checkpoint_session_t *session)
+{
+    dissector_handle_t handle;
+
+    if (!session->encapsulation && !session->app_protocol &&
+        !session->websocket_extensions) {
+        /* TLS decrypt only. */
+        return;
+    }
+
+    if (session->encapsulation &&
+        g_ascii_strcasecmp(session->encapsulation, "websocket") == 0) {
+        handle = websocket_get_handle();
+        if (!handle) {
+            handle = find_dissector("websocket");
+        }
+        if (handle) {
+            ssl->session.app_handle = handle;
+        }
+        if (conv) {
+            websocket_conversation_bootstrap(conv, session->server_port,
+                                             session->app_protocol,
+                                             session->websocket_extensions);
+        }
+        return;
+    }
+
+    if (session->app_protocol &&
+        g_ascii_strcasecmp(session->app_protocol, "sip") == 0) {
+        handle = find_dissector("sip.tcp");
+        if (handle) {
+            ssl->session.app_handle = handle;
+        }
+    }
+}
+
+bool
+tls_checkpoint_lookup_app_layer(const address *addr_a, uint32_t port_a,
+                                const address *addr_b, uint32_t port_b,
+                                const char **encapsulation,
+                                const char **app_protocol,
+                                const char **websocket_extensions)
+{
+    tls_checkpoint_session_t *session;
+
+    session = tls_checkpoint_lookup(addr_a, port_a, addr_b, port_b);
+    if (!session) {
+        return false;
+    }
+    if (encapsulation) {
+        *encapsulation = session->encapsulation;
+    }
+    if (app_protocol) {
+        *app_protocol = session->app_protocol;
+    }
+    if (websocket_extensions) {
+        *websocket_extensions = session->websocket_extensions;
+    }
+    return true;
+}
+
 bool
 tls_checkpoint_try_apply(SslDecryptSession *ssl,
+                         conversation_t *conv,
                          const address *addr_a, uint32_t port_a,
                          const address *addr_b, uint32_t port_b,
                          ssl_master_key_map_t *mk_map)
 {
     tls_checkpoint_session_t *session;
+    bool ok;
 
     if (!ssl || !mk_map) {
         return false;
@@ -604,7 +691,12 @@ tls_checkpoint_try_apply(SslDecryptSession *ssl,
                    session->server_port);
 
     if (session->is_tls13) {
-        return tls_checkpoint_bootstrap_tls13(ssl, session, mk_map);
+        ok = tls_checkpoint_bootstrap_tls13(ssl, session, mk_map);
+    } else {
+        ok = tls_checkpoint_bootstrap_tls12(ssl, session, mk_map);
     }
-    return tls_checkpoint_bootstrap_tls12(ssl, session, mk_map);
+    if (ok) {
+        tls_checkpoint_apply_app_layer(ssl, conv, session);
+    }
+    return ok;
 }

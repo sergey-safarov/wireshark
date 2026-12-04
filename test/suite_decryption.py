@@ -590,6 +590,59 @@ class TestDecryptTLS:
             ), encoding='utf-8', env=test_env)
         assert grep_output(stdout, r'SIP/2.0')
 
+    def test_tls13_checkpoint_websocket_sip(self, cmd_tshark, capture_file, test_env):
+        '''Mid-stream TLS checkpoint with encapsulation=websocket and app_protocol=sip.'''
+        secret_file = capture_file('tls-checkpoint-mid.secret')
+        stdout = subprocess.check_output((cmd_tshark,
+                '-r', capture_file('tls-checkpoint-mid.pcapng.gz'),
+                '-o', 'tls.checkpoint_file:{}'.format(secret_file),
+                '-Y', 'websocket and sip',
+                '-Tfields',
+                '-e', 'frame.number',
+                '-e', 'websocket.opcode',
+                '-e', 'sip.Method',
+                '-e', 'sip.Status-Line',
+            ), encoding='utf-8', env=test_env)
+        assert grep_output(stdout, r'REGISTER')
+        assert grep_output(stdout, r'SIP/2.0 200 OK')
+
+    def test_tls13_checkpoint_dsb_websocket_sip(self, cmd_tshark, capture_file, test_env):
+        '''TLSC DSB mid-stream handoff to WebSocket + SIP.'''
+        stdout = subprocess.check_output((cmd_tshark,
+                '-r', capture_file('tls-checkpoint-mid-dsb.pcapng.gz'),
+                '-Y', 'websocket and sip',
+                '-Tfields',
+                '-e', 'sip.Method',
+                '-e', 'sip.Status-Line',
+            ), encoding='utf-8', env=test_env)
+        assert grep_output(stdout, r'REGISTER')
+        assert grep_output(stdout, r'SIP/2.0')
+
+    def test_tls13_checkpoint_decrypt_only(self, cmd_tshark, capture_file, test_env):
+        '''Checkpoint without handoff keys still decrypts TLS (Follow TLS shows SIP).'''
+        secret_file = capture_file('tls-checkpoint-mid-decrypt-only.secret')
+        stdout = subprocess.check_output((cmd_tshark,
+                '-r', capture_file('tls-checkpoint-mid.pcapng.gz'),
+                '-o', 'tls.checkpoint_file:{}'.format(secret_file),
+                '-q',
+                '-z', 'follow,tls,ascii,0',
+            ), encoding='utf-8', env=test_env)
+        assert grep_output(stdout, r'SIP/2.0')
+
+    def test_websocket_checkpoint_mid_deflate(self, cmd_tshark, capture_file, test_env):
+        '''Mid-stream WebSocket (no HTTP upgrade) seeded with websocket_extensions.'''
+        secret_file = capture_file('websocket-checkpoint-mid.secret')
+        stdout = subprocess.check_output((cmd_tshark,
+                '-r', capture_file('websocket-checkpoint-mid.pcapng.gz'),
+                '-o', 'tls.checkpoint_file:{}'.format(secret_file),
+                '-d', 'tcp.port==8080,websocket',
+                '-Y', 'websocket.pmc == 1',
+                '-Tfields',
+                '-e', 'frame.number',
+                '-e', 'websocket.pmc',
+            ), encoding='utf-8', env=test_env)
+        assert grep_output(stdout, r'True')
+
     def test_tls13_rfc8446(self, cmd_tshark, dirs, features, capture_file, test_env):
         '''TLS 1.3 (normal session, then early data followed by normal data).'''
         key_file = os.path.join(dirs.key_dir, 'tls13-rfc8446.keys')

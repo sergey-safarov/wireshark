@@ -98,7 +98,21 @@ Common secrets map keys:
 * TLS 1.3 handshake phase: additionally `CLIENT_HANDSHAKE_TRAFFIC_SECRET`, `SERVER_HANDSHAKE_TRAFFIC_SECRET`
 * TLS 1.2: `MASTER_SECRET` (48-byte hex); treated like a `CLIENT_RANDOM` master-secret keylog line
 
-=== Minimal example
+==== App-layer handoff (optional)
+
+When a mid-stream slice has no HTTP WebSocket upgrade (or no cleartext SIP), the checkpoint may name the protocol above TLS. If *all* of the following keys are absent, Wireshark only decrypts TLS and leaves application discovery to ports/heuristics/Decode As.
+
+`encapsulation`:: (string, optional) Framing immediately inside TLS. Recognized value: `"websocket"`. Absent or `"none"` means no WebSocket framing from the checkpoint.
+
+`app_protocol`:: (string, optional) Upper protocol. `"sip"` selects SIP (as `ws.protocol` when encapsulated in WebSocket, or as the TLS app dissector when there is no WebSocket encapsulation). Absent means no app handoff from the checkpoint.
+
+`websocket_extensions`:: (string, optional) Negotiated `Sec-WebSocket-Extensions` *response* value (for example `permessage-deflate; client_max_window_bits=15`). Used only when `encapsulation` is `"websocket"`. Absent or empty means WebSocket framing without permessage-deflate setup. Per-message compression is still signaled on the wire by RSV1; this field supplies the negotiated parameters that mid-stream captures lack.
+
+NOTE: With context takeover, mid-stream zlib state from before the slice is not available. Fresh inflate contexts are started from the extensions string; early RSV1 frames may fail to decompress until a future checkpoint field dumps the sliding window/dictionary.
+
+Do not confuse these keys with `phase: "application"`, which refers to TLS traffic-secret phase, not the L7 application protocol.
+
+=== Minimal example (TLS decrypt only)
 
 ----
 {
@@ -131,3 +145,28 @@ Common secrets map keys:
   ]
 }
 ----
+
+=== Example with WebSocket + SIP handoff
+
+----
+{
+  "format": "pcap-sip-tls-checkpoint/v1",
+  "slice": { "id": "0001" },
+  "sessions": [
+    {
+      "flow": { "...": "..." },
+      "tls_version": "1.3",
+      "cipher_suite": "0x1302",
+      "client_random": "…",
+      "phase": "application",
+      "record_seq": { "client_to_server": 1885, "server_to_client": 1874 },
+      "secrets": { "CLIENT_TRAFFIC_SECRET_0": "…", "SERVER_TRAFFIC_SECRET_0": "…" },
+      "encapsulation": "websocket",
+      "app_protocol": "sip",
+      "websocket_extensions": "permessage-deflate; client_max_window_bits=15"
+    }
+  ]
+}
+----
+
+Bare SIP over TLS (no WebSocket) uses `"app_protocol": "sip"` without `encapsulation`, or with `"encapsulation": "none"`.

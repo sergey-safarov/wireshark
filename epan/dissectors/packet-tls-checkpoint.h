@@ -15,6 +15,7 @@
 
 #include <epan/packet.h>
 #include <epan/address.h>
+#include <epan/conversation.h>
 #include "packet-tls-utils.h"
 
 #ifdef __cplusplus
@@ -43,13 +44,30 @@ void tls_checkpoint_process_block(const void *data, unsigned size,
 /**
  * If @p ssl has no keys yet and a checkpoint session matches the packet
  * endpoints, bootstrap TLS 1.3 (or 1.2) decrypt state including record seq.
+ * When encapsulation / app_protocol are present, also set the TLS app
+ * dissector (WebSocket or SIP) on @p ssl and seed WebSocket conversation
+ * state on @p conv.
  *
- * @return true if a checkpoint was applied.
+ * @return true if a TLS crypto checkpoint was applied.
  */
 bool tls_checkpoint_try_apply(SslDecryptSession *ssl,
+                              conversation_t *conv,
                               const address *addr_a, uint32_t port_a,
                               const address *addr_b, uint32_t port_b,
                               ssl_master_key_map_t *mk_map);
+
+/**
+ * Look up optional app-layer handoff fields for a matching 5-tuple.
+ * Any of the out pointers may be NULL. Returned string pointers are
+ * file-scoped (or NULL when the key was absent).
+ *
+ * @return true if a checkpoint session matched the endpoints.
+ */
+bool tls_checkpoint_lookup_app_layer(const address *addr_a, uint32_t port_a,
+                                     const address *addr_b, uint32_t port_b,
+                                     const char **encapsulation,
+                                     const char **app_protocol,
+                                     const char **websocket_extensions);
 
 #ifdef __cplusplus
 }

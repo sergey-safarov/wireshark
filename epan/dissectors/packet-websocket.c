@@ -26,6 +26,9 @@
 
 #include "packet-http.h"
 #include "packet-tcp.h"
+#include "packet-tls.h"
+#include "packet-tls-checkpoint.h"
+#include "packet-websocket.h"
 
 /*
  * The information used comes from:
@@ -198,6 +201,9 @@ static dissector_table_t protocol_subdissector_table;
 static heur_dissector_list_t heur_subdissector_list;
 
 static reassembly_table ws_reassembly_table;
+
+/* Shared across HTTP-upgrade and checkpoint bootstrap paths. */
+static uint32_t websocket_frag_id_counter;
 
 static tvbuff_t *
 tvb_unmasked(tvbuff_t *tvb, packet_info *pinfo, const unsigned offset, unsigned payload_length, const uint8_t *masking_key)
@@ -679,7 +685,6 @@ dissect_websocket_payload(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, p
 static int
 dissect_websocket_frame(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, void *data)
 {
-  static uint32_t frag_id_counter = 0;
   proto_item       *ti, *ti_len;
   uint8_t           opcode;
   bool              mask, fin, pmc = false;
@@ -694,47 +699,69 @@ dissect_websocket_frame(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, voi
   const http_upgrade_info_t *http_info = (http_upgrade_info_t *)data;
   /*
    * If this is a new Websocket session, try to parse HTTP Sec-Websocket-*
-   * headers once.
+   * headers once. Mid-stream captures may instead seed state from a TLS
+   * session checkpoint (encapsulation / app_protocol / websocket_extensions).
    */
   conv = find_or_create_conversation(pinfo);
   websocket_conv = (websocket_conv_t *)conversation_get_proto_data(conv, proto_websocket);
   if (!websocket_conv) {
-    websocket_conv = wmem_new0(wmem_file_scope(), websocket_conv_t);
-    websocket_conv->frag_id = ++frag_id_counter;
+    const char *cp_enc = NULL, *cp_app = NULL, *cp_ext = NULL;
+    bool from_checkpoint = false;
 
-    if (http_info) {
-      /* The header value may be packet scope (HTTP/2, HTTP/3). */
-      websocket_conv->subprotocol = wmem_strdup(wmem_file_scope(),
-          http_info->get_header_value(pinfo, "sec-websocket-protocol", !http_info->from_server));
-      websocket_conv->server_port = http_info->server_port;
-      const char *websocket_extensions = http_info->get_header_value(pinfo, "sec-websocket-extensions", !http_info->from_server);
-      if (websocket_extensions) {
-        websocket_parse_extensions(websocket_conv, websocket_extensions);
-      }
-      websocket_conv->http_version = http_info->http_version;
-    } else if (pinfo->match_uint == pinfo->srcport || pinfo->match_uint == pinfo->destport) {
-      /* The session was not set up by HTTP upgrade, but by Decode As.
-       * Assume the matched port is the server port. */
-      websocket_conv->server_port = (uint16_t)pinfo->match_uint;
-    } else {
-      /* match_uint is not one of the ports, which means the session was
-       * set up by the heuristic Websocket dissector. */
-      uint32_t low_port, high_port;
-      if (pinfo->srcport > pinfo->destport) {
-        low_port = pinfo->destport;
-        high_port = pinfo->srcport;
+    if (!http_info &&
+        tls_checkpoint_lookup_app_layer(&pinfo->src, pinfo->srcport,
+                                        &pinfo->dst, pinfo->destport,
+                                        &cp_enc, &cp_app, &cp_ext) &&
+        cp_enc && g_ascii_strcasecmp(cp_enc, "websocket") == 0) {
+      uint16_t server_port = 0;
+      if (pinfo->match_uint == pinfo->srcport || pinfo->match_uint == pinfo->destport) {
+        server_port = (uint16_t)pinfo->match_uint;
       } else {
-        low_port = pinfo->srcport;
-        high_port = pinfo->destport;
+        server_port = (uint16_t)pinfo->destport;
       }
-      if (dissector_get_uint_handle(port_subdissector_table, low_port)) {
-        websocket_conv->server_port = (uint16_t)low_port;
-      } else if (dissector_get_uint_handle(port_subdissector_table, high_port)) {
-        websocket_conv->server_port = (uint16_t)high_port;
-      }
+      websocket_conversation_bootstrap(conv, server_port, cp_app, cp_ext);
+      websocket_conv = (websocket_conv_t *)conversation_get_proto_data(conv, proto_websocket);
+      from_checkpoint = (websocket_conv != NULL);
     }
 
-    conversation_add_proto_data(conv, proto_websocket, websocket_conv);
+    if (!from_checkpoint) {
+      websocket_conv = wmem_new0(wmem_file_scope(), websocket_conv_t);
+      websocket_conv->frag_id = ++websocket_frag_id_counter;
+
+      if (http_info) {
+        /* The header value may be packet scope (HTTP/2, HTTP/3). */
+        websocket_conv->subprotocol = wmem_strdup(wmem_file_scope(),
+            http_info->get_header_value(pinfo, "sec-websocket-protocol", !http_info->from_server));
+        websocket_conv->server_port = http_info->server_port;
+        const char *websocket_extensions = http_info->get_header_value(pinfo, "sec-websocket-extensions", !http_info->from_server);
+        if (websocket_extensions) {
+          websocket_parse_extensions(websocket_conv, websocket_extensions);
+        }
+        websocket_conv->http_version = http_info->http_version;
+      } else if (pinfo->match_uint == pinfo->srcport || pinfo->match_uint == pinfo->destport) {
+        /* The session was not set up by HTTP upgrade, but by Decode As.
+         * Assume the matched port is the server port. */
+        websocket_conv->server_port = (uint16_t)pinfo->match_uint;
+      } else {
+        /* match_uint is not one of the ports, which means the session was
+         * set up by the heuristic Websocket dissector. */
+        uint32_t low_port, high_port;
+        if (pinfo->srcport > pinfo->destport) {
+          low_port = pinfo->destport;
+          high_port = pinfo->srcport;
+        } else {
+          low_port = pinfo->srcport;
+          high_port = pinfo->destport;
+        }
+        if (dissector_get_uint_handle(port_subdissector_table, low_port)) {
+          websocket_conv->server_port = (uint16_t)low_port;
+        } else if (dissector_get_uint_handle(port_subdissector_table, high_port)) {
+          websocket_conv->server_port = (uint16_t)high_port;
+        }
+      }
+
+      conversation_add_proto_data(conv, proto_websocket, websocket_conv);
+    }
   }
 
   const bool from_server = http_info ? http_info->from_server : websocket_conv->server_port == pinfo->srcport;
@@ -879,7 +906,8 @@ dissect_websocket_tcp(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, void 
 }
 
 static bool
-test_websocket(packet_info* pinfo _U_, tvbuff_t* tvb, int offset _U_, void* data _U_)
+test_websocket(packet_info* pinfo _U_, tvbuff_t* tvb, int offset _U_, void* data _U_,
+               bool allow_pmc_rsv1)
 {
   unsigned buffer_length = tvb_captured_length(tvb);
 
@@ -891,9 +919,14 @@ test_websocket(packet_info* pinfo _U_, tvbuff_t* tvb, int offset _U_, void* data
   uint8_t first_byte = tvb_get_uint8(tvb, 0);
   uint8_t second_byte = tvb_get_uint8(tvb, 1);
 
-  // Reserved bits RSV1, RSV2 and RSV3 need to be 0
-  if ((first_byte & 0x70) > 0)
-  {
+  // Reserved bits: RSV2/RSV3 must be 0. RSV1 may be Per-Message Compressed
+  // when permessage-deflate was negotiated (or seeded from a checkpoint).
+  uint8_t rsv = first_byte & MASK_WS_RSV;
+  if (allow_pmc_rsv1) {
+    if ((rsv & ~MASK_WS_RSV1) != 0) {
+      return false;
+    }
+  } else if (rsv != 0) {
     return false;
   }
 
@@ -918,9 +951,55 @@ test_websocket(packet_info* pinfo _U_, tvbuff_t* tvb, int offset _U_, void* data
 }
 
 static bool
+websocket_conv_allows_pmc(packet_info *pinfo)
+{
+  conversation_t *conv = find_conversation_pinfo(pinfo, 0);
+  websocket_conv_t *websocket_conv;
+
+  if (!conv) {
+    return false;
+  }
+  websocket_conv = (websocket_conv_t *)conversation_get_proto_data(conv, proto_websocket);
+  return websocket_conv && websocket_conv->permessage_deflate;
+}
+
+void
+websocket_conversation_bootstrap(conversation_t *conv, uint16_t server_port,
+                                 const char *subprotocol,
+                                 const char *extensions)
+{
+  websocket_conv_t *websocket_conv;
+
+  if (!conv) {
+    return;
+  }
+
+  websocket_conv = (websocket_conv_t *)conversation_get_proto_data(conv, proto_websocket);
+  if (!websocket_conv) {
+    websocket_conv = wmem_new0(wmem_file_scope(), websocket_conv_t);
+    websocket_conv->frag_id = ++websocket_frag_id_counter;
+    conversation_add_proto_data(conv, proto_websocket, websocket_conv);
+  }
+
+  websocket_conv->server_port = server_port;
+  if (subprotocol && *subprotocol) {
+    websocket_conv->subprotocol = wmem_strdup(wmem_file_scope(), subprotocol);
+  }
+  if (extensions && *extensions) {
+    websocket_parse_extensions(websocket_conv, extensions);
+  }
+}
+
+dissector_handle_t
+websocket_get_handle(void)
+{
+  return websocket_handle;
+}
+
+static bool
 dissect_websocket_heur_tcp(tvbuff_t* tvb, packet_info* pinfo, proto_tree* tree, void* data)
 {
-  if (!test_websocket(pinfo, tvb, 0, data))
+  if (!test_websocket(pinfo, tvb, 0, data, websocket_conv_allows_pmc(pinfo)))
   {
     return false;
   }
@@ -1152,6 +1231,21 @@ proto_register_websocket(void)
     10, &pref_max_unmasked_len);
 }
 
+static bool
+dissect_websocket_heur_tls(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, void *data)
+{
+  struct tlsinfo *tlsinfo = (struct tlsinfo *)data;
+
+  if (!test_websocket(pinfo, tvb, 0, data, websocket_conv_allows_pmc(pinfo))) {
+    return false;
+  }
+  if (tlsinfo && tlsinfo->app_handle) {
+    *(tlsinfo->app_handle) = websocket_handle;
+  }
+  dissect_websocket(tvb, pinfo, tree, NULL);
+  return true;
+}
+
 void
 proto_reg_handoff_websocket(void)
 {
@@ -1159,8 +1253,11 @@ proto_reg_handoff_websocket(void)
   dissector_add_string("http.upgrade", "WebSocket", websocket_handle);
 
   dissector_add_for_decode_as("tcp.port", websocket_tcp_handle);
+  /* Allow Decode As: TLS port → WebSocket (mid-stream / no HTTP upgrade). */
+  ssl_dissector_add(0, websocket_handle);
 
   heur_dissector_add("tcp", dissect_websocket_heur_tcp, "WebSocket Heuristic", "websocket_tcp", proto_websocket, HEURISTIC_DISABLE);
+  heur_dissector_add("tls", dissect_websocket_heur_tls, "WebSocket over TLS", "websocket_tls", proto_websocket, HEURISTIC_ENABLE);
 
   text_lines_handle = find_dissector_add_dependency("data-text-lines", proto_websocket);
   json_handle = find_dissector_add_dependency("json", proto_websocket);

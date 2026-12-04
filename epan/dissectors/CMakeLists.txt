@@ -652,6 +652,7 @@ set(DISSECTOR_PUBLIC_HEADERS
 	packet-vxlan.h
 	packet-wap.h
 	packet-wccp.h
+	packet-websocket.h
 	packet-windows-common.h
 	packet-wlancertextn.h
 	packet-wps.h
