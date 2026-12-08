@@ -1195,6 +1195,7 @@ srtp_add_address(packet_info *pinfo, const port_type ptype, address *addr, int p
     struct _rtp_conversation_info *p_conv_data;
     wmem_array_t *rtp_conv_info_list = NULL;
     wmem_map_t *ssrc_number_space = NULL;
+    bool reuse_existing_rtp = false;
 
     /*
      * If this isn't the first time this packet has been processed,
@@ -1220,6 +1221,22 @@ srtp_add_address(packet_info *pinfo, const port_type ptype, address *addr, int p
     p_conv = find_conversation_strat_xtd(pinfo, setup_frame_number, addr, &null_addr, conversation_pt_to_conversation_type(ptype), port, other_port,
                    NO_ADDR_B | (!other_port ? NO_PORT_B : 0));
 
+    /*
+     * Also try the current packet frame so an earlier SDP registration is
+     * visible when this call uses a later setup frame (DTLS/ZRTP).
+     */
+    if ((!p_conv || !conversation_get_proto_data(p_conv, proto_rtp)) &&
+        pinfo->num != setup_frame_number) {
+        conversation_t *prior_conv;
+
+        prior_conv = find_conversation_strat_xtd(pinfo, pinfo->num, addr, &null_addr,
+                        conversation_pt_to_conversation_type(ptype), port, other_port,
+                        NO_ADDR_B | (!other_port ? NO_PORT_B : 0));
+        if (prior_conv && conversation_get_proto_data(prior_conv, proto_rtp)) {
+            p_conv = prior_conv;
+        }
+    }
+
     if (p_conv) {
         /*
          * Check if the conversation has data associated with it.
@@ -1237,16 +1254,27 @@ srtp_add_address(packet_info *pinfo, const port_type ptype, address *addr, int p
         if (p_conv_data) {
             rtp_conv_info_list = p_conv_data->rtp_sdp_setup_info_list;
             ssrc_number_space = p_conv_data->ssrc_number_space;
+            /*
+             * DTLS use_srtp / ZRTP often call us after SDP already created
+             * the media conversation. Reuse that conversation so the SIP
+             * ladder keeps the original SDP setup frame instead of a DTLS
+             * handshake frame that is not on the call graph.
+             */
+            if (p_conv->setup_frame != setup_frame_number) {
+                reuse_existing_rtp = true;
+            }
         }
     }
 
     DENDENT();
-    DPRINT(("did %sfind conversation", p_conv?"":"NOT "));
+    DPRINT(("did %sfind conversation%s", p_conv?"":"NOT ",
+            reuse_existing_rtp ? " (reusing earlier RTP setup)" : ""));
 
     /*
-     * If not, create a new conversation.
+     * If not, create a new conversation — unless we are only attaching
+     * crypto onto an earlier SDP/RTP registration.
      */
-    if (!p_conv || p_conv->setup_frame != setup_frame_number) {
+    if (!p_conv || (p_conv->setup_frame != setup_frame_number && !reuse_existing_rtp)) {
         /* XXX - If setup_frame_number < pinfo->num, creating this conversation
          * can mean that the dissection is different on later passes.
          */
@@ -1304,24 +1332,37 @@ srtp_add_address(packet_info *pinfo, const port_type ptype, address *addr, int p
 
     /*
      * Update the conversation data.
+     *
+     * Late crypto registrars (DTLS-SRTP, ZRTP) pass NULL dyn_payload; do not
+     * wipe SDP payload maps. Prefer an existing SDP setup identity so VoIP
+     * Calls can map media onto the SIP ladder via the SDP frame.
      */
-    /* Free the hash if a different one already exists */
-    if (p_conv_data->rtp_dyn_payload != rtp_dyn_payload) {
-        rtp_dyn_payload_free(p_conv_data->rtp_dyn_payload);
-        p_conv_data->rtp_dyn_payload = rtp_dyn_payload_ref(rtp_dyn_payload);
-    } else {
-        DPRINT(("passed-in rtp_dyn_payload is the same as in the conversation"));
+    if (rtp_dyn_payload != NULL) {
+        if (p_conv_data->rtp_dyn_payload != rtp_dyn_payload) {
+            rtp_dyn_payload_free(p_conv_data->rtp_dyn_payload);
+            p_conv_data->rtp_dyn_payload = rtp_dyn_payload_ref(rtp_dyn_payload);
+        } else {
+            DPRINT(("passed-in rtp_dyn_payload is the same as in the conversation"));
+        }
     }
 
-    (void) g_strlcpy(p_conv_data->method, setup_method, MAX_RTP_SETUP_METHOD_SIZE+1);
-    p_conv_data->frame_number = setup_frame_number;
-    p_conv_data->media_types = media_types;
-    p_conv_data->srtp_info = srtp_info;
+    if (p_conv_data->method[0] == '\0' || (setup_method && strcmp(setup_method, "SDP") == 0)) {
+        (void) g_strlcpy(p_conv_data->method, setup_method, MAX_RTP_SETUP_METHOD_SIZE+1);
+        p_conv_data->frame_number = setup_frame_number;
+    }
+    if (media_types != 0) {
+        p_conv_data->media_types = media_types;
+    }
+    if (srtp_info != NULL) {
+        p_conv_data->srtp_info = srtp_info;
+    }
     p_conv_data->bta2dp_info = NULL;
     p_conv_data->btvdp_info = NULL;
 
     /* If we had a sdp setup info list put it back in the potentially new conversation*/
-    p_conv_data->rtp_sdp_setup_info_list = rtp_conv_info_list;
+    if (rtp_conv_info_list != NULL) {
+        p_conv_data->rtp_sdp_setup_info_list = rtp_conv_info_list;
+    }
     if (setup_info) {
         /* If we have new setup info add it to the list*/
         if (p_conv_data->rtp_sdp_setup_info_list) {

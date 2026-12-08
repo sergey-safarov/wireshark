@@ -1049,11 +1049,19 @@ void srtcp_add_address( packet_info *pinfo,
 
     /*
      * Update the conversation data.
+     *
+     * Prefer an existing SDP setup identity when DTLS/ZRTP later attach
+     * crypto on the same 5-tuple (mirrors srtp_add_address).
      */
-    p_conv_data->setup_method_set = true;
-    (void) g_strlcpy(p_conv_data->setup_method, setup_method, sizeof(p_conv_data->setup_method));
-    p_conv_data->setup_frame_number = setup_frame_number;
-    p_conv_data->srtcp_info = srtcp_info;
+    if (!p_conv_data->setup_method_set || p_conv_data->setup_method[0] == '\0' ||
+        (setup_method && strcmp(setup_method, "SDP") == 0)) {
+        p_conv_data->setup_method_set = true;
+        (void) g_strlcpy(p_conv_data->setup_method, setup_method, sizeof(p_conv_data->setup_method));
+        p_conv_data->setup_frame_number = setup_frame_number;
+    }
+    if (srtcp_info != NULL) {
+        p_conv_data->srtcp_info = srtcp_info;
+    }
 }
 
 /* Set up an RTCP conversation using the info given */

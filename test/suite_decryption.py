@@ -426,6 +426,37 @@ class TestDecryptDTLS:
             payload_hex = parts[1].replace(':', '')
             assert len(payload_hex) == 320
 
+    def test_dtls_srtp_preserves_sdp_setup_frame(self, cmd_tshark, capture_file, test_env):
+        '''DTLS use_srtp must not replace the SDP setup frame used by VoIP Calls.'''
+        # Two-pass so conversations from SIP/SDP are visible on media packets.
+        stdout = subprocess.check_output((cmd_tshark,
+                '-r', capture_file('dtls-srtp-aes-cm-80.pcap.gz'),
+                '-2',
+                '-Y', 'rtp.setup-method == "SDP"',
+                '-T', 'fields',
+                '-e', 'rtp.setup-frame',
+                '-e', 'rtp.setup-method',
+            ), encoding='utf-8', env=test_env)
+        lines = [l for l in stdout.splitlines() if l.strip()]
+        assert len(lines) >= 100
+        setup_frames = set()
+        for line in lines:
+            parts = line.split('\t')
+            assert len(parts) == 2
+            assert parts[1] == 'SDP'
+            setup_frames.add(parts[0])
+        # INVITE with SDP is frame 1 in this capture; media must point at SIP/SDP.
+        assert '1' in setup_frames
+        # Ensure DTLS did not become the setup method for media.
+        dtls_stdout = subprocess.check_output((cmd_tshark,
+                '-r', capture_file('dtls-srtp-aes-cm-80.pcap.gz'),
+                '-2',
+                '-Y', 'rtp.setup-method == "DTLS-SRTP"',
+                '-T', 'fields',
+                '-e', 'frame.number',
+            ), encoding='utf-8', env=test_env)
+        assert dtls_stdout.strip() == ''
+
 
 class TestDecryptTLS:
     def test_tls_rsa(self, cmd_tshark, capture_file, features, test_env):

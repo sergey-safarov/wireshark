@@ -2583,9 +2583,10 @@ dtls_dissect_hnd_hello_ext_use_srtp(packet_info *pinfo, tvbuff_t *tvb,
     /* RFC 5764: It is RECOMMENDED that symmetric RTP be used with DTLS-SRTP.
      * RTP and RTCP traffic MAY be multiplexed on a single UDP port. (RFC 5761)
      *
-     * XXX: This creates a new RTP conversation. What it _should_ do is update
-     * a RTP conversation initiated by SDP in a previous frame with the
-     * srtp_info. Assuming we got the SDP and decrypted it if over TLS, etc.
+     * srtp_add_address() merges this crypto onto an existing SDP media
+     * conversation when one exists, preserving the SDP setup frame so VoIP
+     * Calls can map SRTP onto the SIP ladder. If SDP never registered the
+     * ports, a DTLS-SRTP conversation is created instead.
      */
     srtp_add_address(pinfo, PT_UDP, &pinfo->net_src, pinfo->srcport, pinfo->destport, "DTLS-SRTP", pinfo->num, RTP_MEDIA_AUDIO, NULL, srtp_info, NULL);
     srtp_add_address(pinfo, PT_UDP, &pinfo->net_dst, pinfo->destport, pinfo->srcport, "DTLS-SRTP", pinfo->num, RTP_MEDIA_AUDIO, NULL, srtp_info, NULL);
