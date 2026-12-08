@@ -629,7 +629,20 @@ QVector<rtpstream_id_t *>VoipCallsDialog::getSelectedRtpIds()
             //VOIP_CALLS_DEBUG("checking call %u, start frame %u == stream call %u, start frame %u, setup frame %u",
             //                vci->call_num, vci->start_fd->num,
             //                rsi->call_num, rsi->start_fd->num, rsi->setup_frame_number);
-            if (vci->call_num == static_cast<unsigned>(rsi->call_num)) {
+            bool matches_call = (rsi->call_num >= 0 &&
+                                 vci->call_num == static_cast<unsigned>(rsi->call_num));
+            /* Fallback: resolve call via setup frame on the ladder graph. */
+            if (!matches_call && tapinfo_.graph_analysis && tapinfo_.graph_analysis->ht &&
+                rsi->setup_frame_number != 0) {
+                seq_analysis_item_t *setup_sai = static_cast<seq_analysis_item_t *>(
+                    g_hash_table_lookup(tapinfo_.graph_analysis->ht,
+                                       GUINT_TO_POINTER(rsi->setup_frame_number)));
+                if (setup_sai && setup_sai->conv_num == vci->call_num) {
+                    rsi->call_num = setup_sai->conv_num;
+                    matches_call = true;
+                }
+            }
+            if (matches_call) {
                 //VOIP_CALLS_DEBUG("adding call number %u", vci->call_num);
                 if (-1 == stream_ids.indexOf(&(rsi->id))) {
                     // Add only new stream

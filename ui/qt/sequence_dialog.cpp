@@ -405,7 +405,9 @@ void SequenceDialog::diagramClicked(QMouseEvent *event)
         if (voipFeaturesEnabled) {
             ui->actionSelectRtpStreams->setEnabled(false);
             ui->actionDeselectRtpStreams->setEnabled(false);
-            player_button_->setEnabled(false);
+            /* Keep Play enabled whenever the ladder has RTP/SRTP arrows for
+             * the selected call(s); do not require clicking a media arrow. */
+            player_button_->setEnabled(!file_closed_ && !getSelectedRtpIds().isEmpty());
             if (sai) {
                 if (GA_INFO_TYPE_RTP == sai->info_type) {
                     ui->actionSelectRtpStreams->setEnabled(true && !file_closed_);
@@ -656,6 +658,10 @@ void SequenceDialog::fillDiagram()
 
     mouseMoved(NULL);
     resetAxes();
+
+    if (voipFeaturesEnabled && player_button_) {
+        player_button_->setEnabled(!file_closed_ && !getSelectedRtpIds().isEmpty());
+    }
 
     // XXX QCustomPlot doesn't seem to draw any sort of focus indicator.
     sp->setFocus();
@@ -974,7 +980,31 @@ QVector<rtpstream_id_t *>SequenceDialog::getSelectedRtpIds()
 {
     QVector<rtpstream_id_t *> stream_ids;
 
-    if (current_rtp_sai_selected_ && GA_INFO_TYPE_RTP == current_rtp_sai_selected_->info_type) {
+    /*
+     * For VoIP call ladders, Play should push every displayed RTP/SRTP
+     * stream for the selected call(s), not only the arrow last clicked.
+     * That matches Telephony → VoIP Calls → Play Streams behavior.
+     */
+    if (voipFeaturesEnabled && info_ && info_->sainfo() && info_->sainfo()->items) {
+        for (GList *list = g_queue_peek_nth_link(info_->sainfo()->items, 0);
+             list;
+             list = gxx_list_next(list)) {
+            seq_analysis_item_t *sai = gxx_list_data(seq_analysis_item_t *, list);
+            if (!sai || !sai->display || sai->info_type != GA_INFO_TYPE_RTP || !sai->info_ptr) {
+                continue;
+            }
+            rtpstream_id_t *id = &((rtpstream_info_t *)sai->info_ptr)->id;
+            if (stream_ids.indexOf(id) == -1) {
+                stream_ids << id;
+            }
+        }
+        if (!stream_ids.isEmpty()) {
+            return stream_ids;
+        }
+    }
+
+    if (current_rtp_sai_selected_ && GA_INFO_TYPE_RTP == current_rtp_sai_selected_->info_type
+            && current_rtp_sai_selected_->info_ptr) {
         stream_ids << &((rtpstream_info_t *)current_rtp_sai_selected_->info_ptr)->id;
     }
 

@@ -749,6 +749,8 @@ rtp_draw(void *tap_offset_ptr)
             char *comment_fmt = ws_strdup_printf(comment_fmt_src, prefs.gui_decimal_places1);
             /* Found the setup frame*/
             conv_num = gai->conv_num;
+            /* Keep VoIP Calls / ladder Play in sync with this call. */
+            rtp_listinfo->call_num = conv_num;
             /* if RTP was already in the Graph, just update the comment information */
             gai = (seq_analysis_item_t *)g_hash_table_lookup(tapinfo->graph_analysis->ht, GUINT_TO_POINTER(rtp_listinfo->start_fd->num));
             if (gai != NULL) {
@@ -757,6 +759,12 @@ rtp_draw(void *tap_offset_ptr)
                 gai->comment = ws_strdup_printf(comment_fmt,
                         (rtp_listinfo->is_srtp)?"SRTP":"RTP", rtp_listinfo->packet_count,
                         duration/1000, rtp_listinfo->id.ssrc);
+                if (gai->info_ptr && gai->info_type == GA_INFO_TYPE_RTP) {
+                    rtpstream_info_t *rtp_info_ptr = (rtpstream_info_t *)gai->info_ptr;
+                    rtp_info_ptr->call_num = conv_num;
+                    rtp_info_ptr->is_srtp = rtp_listinfo->is_srtp;
+                    rtp_info_ptr->packet_count = rtp_listinfo->packet_count;
+                }
             } else {
                 new_gai = g_new0(seq_analysis_item_t, 1);
                 new_gai->frame_number = rtp_listinfo->start_fd->num;
@@ -784,6 +792,8 @@ rtp_draw(void *tap_offset_ptr)
                 rtpstream_id_copy(&rtp_listinfo->id, &new_info->id);
                 new_info->packet_count = rtp_listinfo->packet_count;
                 new_info->setup_frame_number = rtp_listinfo->setup_frame_number;
+                new_info->call_num = conv_num;
+                new_info->is_srtp = rtp_listinfo->is_srtp;
                 new_info->rtp_stats = rtp_listinfo->rtp_stats;
                 nstime_copy(&new_info->start_rel_time, &rtp_listinfo->start_rel_time);
                 nstime_copy(&new_info->stop_rel_time, &rtp_listinfo->stop_rel_time);
