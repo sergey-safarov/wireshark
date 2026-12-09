@@ -45,6 +45,8 @@
 #include "config.h"
 
 #include <epan/packet.h>
+#include <epan/exceptions.h>
+#include <epan/show_exception.h>
 #include <epan/expert.h>
 #include <epan/proto_data.h>
 #include <epan/media_params.h>
@@ -516,6 +518,43 @@ dissect_kerberos_encrypted_message(tvbuff_t *tvb, packet_info *pinfo, proto_tree
     call_dissector_with_data(gssapi_handle, kerberos_tvb, pinfo, tree, encrypt);
 }
 
+static void
+dissect_body_part_media(tvbuff_t *tvb, packet_info *pinfo, proto_tree *subtree,
+        const char *content_type_str, media_content_info_t *content_info)
+{
+    const char *saved_proto = pinfo->current_proto;
+    const char *save_match_string = pinfo->match_string;
+
+    TRY {
+        /*
+         * First try the dedicated multipart dissector table.
+         * Catch non-fatal errors so a malformed body part does not abort
+         * dissection of subsequent multipart parts.
+         */
+        bool dissected = dissector_try_string_with_data(multipart_media_subdissector_table,
+                    content_type_str, tvb, pinfo, subtree, true, content_info);
+        if (! dissected) {
+            /*
+             * Fall back to the default media dissector table
+             */
+            dissected = dissector_try_string_with_data(media_type_dissector_table,
+                    content_type_str, tvb, pinfo, subtree, true, content_info);
+        }
+        if (! dissected) {
+            pinfo->match_string = content_type_str;
+            call_dissector_with_data(media_handle, tvb, pinfo, subtree, content_info);
+        }
+    }
+    CATCH_NONFATAL_ERRORS {
+        show_exception(tvb, pinfo, subtree, EXCEPT_CODE, GET_MESSAGE);
+        pinfo->current_proto = saved_proto;
+    }
+    FINALLY {
+        pinfo->match_string = save_match_string;
+    }
+    ENDTRY;
+}
+
 /*
  * Process a multipart body-part:
  *      MIME-part-headers [ line-end *OCTET ]
@@ -767,7 +806,6 @@ process_body_part(proto_tree *tree, tvbuff_t *tvb,
             /*
              * subdissection
              */
-            bool dissected;
 
             /*
              * Try and remove any content transfer encoding so that each sub-dissector
@@ -799,24 +837,7 @@ process_body_part(proto_tree *tree, tvbuff_t *tvb,
             }
 #endif
 
-            /*
-             * First try the dedicated multipart dissector table
-             */
-            dissected = dissector_try_string_with_data(multipart_media_subdissector_table,
-                        content_type_str, tmp_tvb, pinfo, subtree, true, &content_info);
-            if (! dissected) {
-                /*
-                 * Fall back to the default media dissector table
-                 */
-                dissected = dissector_try_string_with_data(media_type_dissector_table,
-                        content_type_str, tmp_tvb, pinfo, subtree, true, &content_info);
-            }
-            if (! dissected) {
-                const char *save_match_string = pinfo->match_string;
-                pinfo->match_string = content_type_str;
-                call_dissector_with_data(media_handle, tmp_tvb, pinfo, subtree, &content_info);
-                pinfo->match_string = save_match_string;
-            }
+            dissect_body_part_media(tmp_tvb, pinfo, subtree, content_type_str, &content_info);
             content_info.media_str = NULL; /* Shares same memory as content_type_str */
         } else {
             call_data_dissector(tmp_tvb, pinfo, subtree);

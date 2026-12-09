@@ -10,6 +10,8 @@
 
 import sys
 import os.path
+import socket
+import struct
 import subprocess
 from subprocesstest import count_output, grep_output
 import pytest
@@ -1043,3 +1045,81 @@ class TestDecompressMongo:
         ), encoding='utf-8', env=test_env)
         # Check the element names of the decompressed body.
         assert 'drop,lsid,id,$db' == stdout.strip()
+
+
+class TestDissectMultipart:
+    @staticmethod
+    def _build_udp_sip_pcap(path, sip_payload):
+        udp_len = 8 + len(sip_payload)
+        udp_hdr = struct.pack('!HHHH', 5060, 5060, udp_len, 0)
+        ip_total_len = 20 + udp_len
+        ip_hdr = struct.pack(
+            '!BBHHHBBH4s4s',
+            0x45, 0, ip_total_len, 0, 0, 64, 17, 0,
+            socket.inet_aton('192.0.2.1'),
+            socket.inet_aton('192.0.2.2'),
+        )
+        words = struct.unpack('!10H', ip_hdr)
+        csum = sum(words)
+        csum = (csum >> 16) + (csum & 0xffff)
+        csum = (~(csum + (csum >> 16))) & 0xffff
+        ip_hdr = ip_hdr[:10] + struct.pack('!H', csum) + ip_hdr[12:]
+        pkt = ip_hdr + udp_hdr + sip_payload
+
+        # Classic pcap with LINKTYPE_RAW (101)
+        pcap_hdr = struct.pack('<IHHiIII', 0xa1b2c3d4, 2, 4, 0, 0, 65535, 101)
+        rec_hdr = struct.pack('<IIII', 0, 0, len(pkt), len(pkt))
+        with open(path, 'wb') as f:
+            f.write(pcap_hdr + rec_hdr + pkt)
+
+    def test_multipart_continues_after_malformed_part(self, cmd_tshark, result_file, test_env):
+        boundary = b'00000000-0000-0000-0000-000000000001'
+        sdp = (
+            b'v=0\r\n'
+            b'o=alice 1000 1001 IN IP4 192.0.2.1\r\n'
+            b's=example\r\n'
+            b'c=IN IP4 192.0.2.1\r\n'
+            b't=0 0\r\n'
+            b'm=audio 18984 RTP/AVP 0\r\n'
+            b'a=rtpmap:0 PCMU/8000\r\n'
+        )
+        body = (
+            b'--' + boundary + b'\r\n'
+            b'Content-Type: application/isup\r\n'
+            b'Content-Length: 4\r\n\r\n'
+            b'\x01\x11\x49\r\n'
+            b'--' + boundary + b'\r\n'
+            b'Content-Type: application/sdp\r\n'
+            b'Content-Length: ' + str(len(sdp)).encode('ascii') + b'\r\n\r\n'
+            + sdp + b'\r\n'
+            b'--' + boundary + b'--\r\n'
+        )
+        sip = (
+            b'INVITE sip:bob@example.com SIP/2.0\r\n'
+            b'Via: SIP/2.0/UDP 192.0.2.1:5060;branch=z9hG4bK-example\r\n'
+            b'From: <sip:alice@example.com>;tag=1234\r\n'
+            b'To: <sip:bob@example.com>\r\n'
+            b'Call-ID: 00000000-0000-0000-0000-000000000001@example.com\r\n'
+            b'CSeq: 1 INVITE\r\n'
+            b'Content-Type: multipart/mixed;boundary=' + boundary + b'\r\n'
+            b'Content-Length: ' + str(len(body)).encode('ascii') + b'\r\n\r\n'
+            + body
+        )
+        pcap_path = result_file('multipart_malformed_isup_sdp.pcap')
+        self._build_udp_sip_pcap(pcap_path, sip)
+
+        stdout = subprocess.check_output((
+            cmd_tshark,
+            '-r', pcap_path,
+            '-Tfields',
+            '-eframe.protocols',
+            '-e_ws.malformed',
+            '-esdp.owner.username',
+            '-esdp.media.port',
+        ), encoding='utf-8', env=test_env)
+        protocols, malformed, owner, port = stdout.strip().split('\t')
+        assert 'isup' in protocols.split(':')
+        assert 'sdp' in protocols.split(':')
+        assert malformed != ''
+        assert owner == 'alice'
+        assert port == '18984'
