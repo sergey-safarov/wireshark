@@ -457,6 +457,51 @@ class TestDecryptDTLS:
             ), encoding='utf-8', env=test_env)
         assert dtls_stdout.strip() == ''
 
+    def test_dtls_srtp_reinvite_keeps_decryption(self, cmd_tshark, capture_file, test_env):
+        '''In-dialog SIP re-INVITE must not drop DTLS-SRTP keys.'''
+        key_file = capture_file('dtls-srtp-aes-cm-80.keys')
+        captures = (
+            (capture_file('dtls-srtp-aes-cm-80.pcap.gz'),
+             ('-o', 'tls.keylog_file:{}'.format(key_file))),
+            (capture_file('dtls-srtp-aes-cm-80-dsb.pcapng.gz'), ()),
+        )
+        # In-dialog INVITE in both fixtures.
+        reinvite_frame = 4977
+
+        for capture, extra_args in captures:
+            failed = subprocess.check_output((cmd_tshark,
+                    '-r', capture,
+                    '-2',
+                    *extra_args,
+                    '-Y', 'srtp.decrypt_failed',
+                    '-T', 'fields',
+                    '-e', 'frame.number',
+                ), encoding='utf-8', env=test_env)
+            assert failed.strip() == '', capture
+
+            decrypted = subprocess.check_output((cmd_tshark,
+                    '-r', capture,
+                    '-2',
+                    *extra_args,
+                    '-Y', 'srtp.decrypted_payload && rtp.p_type==0',
+                    '-T', 'fields',
+                    '-e', 'frame.number',
+                ), encoding='utf-8', env=test_env)
+            frames = [int(n) for n in decrypted.splitlines() if n.strip()]
+            assert any(n < reinvite_frame for n in frames), capture
+            assert any(n > reinvite_frame for n in frames), capture
+
+            setup = subprocess.check_output((cmd_tshark,
+                    '-r', capture,
+                    '-2',
+                    *extra_args,
+                    '-Y', 'rtp',
+                    '-T', 'fields',
+                    '-e', 'rtp.setup-method',
+                ), encoding='utf-8', env=test_env)
+            methods = {line.strip() for line in setup.splitlines() if line.strip()}
+            assert methods == {'SDP'}, capture
+
 
 class TestDecryptTLS:
     def test_tls_rsa(self, cmd_tshark, capture_file, features, test_env):

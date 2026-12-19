@@ -1353,7 +1353,12 @@ srtp_add_address(packet_info *pinfo, const port_type ptype, address *addr, int p
     if (media_types != 0) {
         p_conv_data->media_types = media_types;
     }
-    if (srtp_info != NULL) {
+    /* Keep DTLS-SRTP keys if a later SDP re-INVITE re-registers the same
+     * 5-tuple with a keyless srtp_info (fingerprint only, no a=crypto:).
+     * A new handshake that carries Hello randoms still replaces the keys. */
+    if (srtp_info != NULL &&
+        (!srtp_info_has_key_material(p_conv_data->srtp_info) ||
+         srtp_info_has_key_material(srtp_info))) {
         p_conv_data->srtp_info = srtp_info;
     }
     p_conv_data->bta2dp_info = NULL;

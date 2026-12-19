@@ -98,6 +98,15 @@ struct srtp_info
     srtpdecrypt_ctx_t *server_ctx;
 };
 
+/* True when DTLS-SRTP randoms or already-derived session keys are present. */
+static inline bool
+srtp_info_has_key_material(const struct srtp_info *info)
+{
+    return info != NULL &&
+           (info->keys_derived ||
+            (info->client_random != NULL && info->server_random != NULL));
+}
+
 /**
  * Derive SRTP session keys from DTLS Hello randoms + TLS master-key map
  * (tls.keylog_file / pcapng TLS DSB). Safe to call repeatedly.

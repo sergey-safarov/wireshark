@@ -1059,7 +1059,11 @@ void srtcp_add_address( packet_info *pinfo,
         (void) g_strlcpy(p_conv_data->setup_method, setup_method, sizeof(p_conv_data->setup_method));
         p_conv_data->setup_frame_number = setup_frame_number;
     }
-    if (srtcp_info != NULL) {
+    /* Same DTLS-SRTP key preservation as srtp_add_address(): do not let a
+     * later keyless SDP/SRTCP registration wipe Hello randoms. */
+    if (srtcp_info != NULL &&
+        (!srtp_info_has_key_material(p_conv_data->srtcp_info) ||
+         srtp_info_has_key_material(srtcp_info))) {
         p_conv_data->srtcp_info = srtcp_info;
     }
 }
